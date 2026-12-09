@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.23.0](https://github.com/nonchan7720/claude-hook-gate/compare/v0.22.0...v0.23.0) (2026-12-09)
+
+
+### Features
+
+* return gate failures with the end of their output as context, and stop hardening feedback rules on their own ([#116](https://github.com/nonchan7720/claude-hook-gate/issues/116)) ([55506a9](https://github.com/nonchan7720/claude-hook-gate/commit/55506a9ed52eae958296aa575ffbf8d890cc9e66))
+
+
+### Documentation
+
+* shorten the README, move the reference into docs/, and enable stop_review in this repository ([#109](https://github.com/nonchan7720/claude-hook-gate/issues/109)) ([6da31a9](https://github.com/nonchan7720/claude-hook-gate/commit/6da31a966468bf156064fb13094fe9a282f0574c))
+
+
+### Build System
+
+* **deps:** bump the actions group across 1 directory with 2 updates ([#111](https://github.com/nonchan7720/claude-hook-gate/issues/111)) ([b5c6fa9](https://github.com/nonchan7720/claude-hook-gate/commit/b5c6fa94b4ec171b17c9f925cfed8f9c26746020))
+
 ## [0.22.0](https://github.com/nonchan7720/claude-hook-gate/compare/v0.21.0...v0.22.0) (2026-11-12)
 
 
