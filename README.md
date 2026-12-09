@@ -45,7 +45,7 @@ consistency_checks:         # run on Stop / SubagentStop; a failure blocks the s
       - name: test
         cmd: bun run test
 
-stop_review: true           # optional: review the changes before stopping
+stop_review: true           # optional, for changes no command checks: a self-review before stopping
 ```
 
 State files are written to `.claude/.gate-status/`; add it to `.gitignore`.

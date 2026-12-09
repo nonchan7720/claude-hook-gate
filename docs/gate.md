@@ -69,6 +69,8 @@ session_start:
 
 Right before stopping, Claude reviews the files it changed. Off by default.
 
+**When to turn it on.** Current models already check their own work, and a second review by the same model mostly adds cost: in the measurements of [Unhobbling agent harnesses](https://claude.dev/blog/unhobbling-agent-harnesses/), such a step raised the cost by about a quarter with no gain in accuracy. Where `rules` and `consistency_checks` already check the changes (lint, tests, build), leave it off: they are the completion check. Turn it on, limited with `match`, for changes no command can check, and compare the cost and the results with it on and off.
+
 ```mermaid
 sequenceDiagram
     participant C as Claude

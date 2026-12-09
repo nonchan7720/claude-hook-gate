@@ -45,7 +45,7 @@ consistency_checks:         # 停止時（Stop / SubagentStop）に走る。失�
       - name: test
         cmd: bun run test
 
-stop_review: true           # 任意: 止まる前に、変更を自分で見直させる
+stop_review: true           # 任意。コマンドで検査できない変更向けに、止まる前に自分で見直させる
 ```
 
 状態ファイルが `.claude/.gate-status/` に出来るので、`.gitignore` に足してください。
