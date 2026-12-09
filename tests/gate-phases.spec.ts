@@ -16,6 +16,7 @@ import {
   read,
   readPending,
   rules,
+  rulesFailed,
   setupReservedCheckProject,
   sidecarPath,
   statePath,
@@ -227,17 +228,30 @@ describe('checks phase max attempts requeues to changed', () => {
 })
 
 describe('rules phase does not block the conversation', () => {
-  test('failure exits 2 with stderr and no stdout decision', () =>
+  // 編集の途中で落ちるのは珍しくないので、rules フェーズの失敗はブロックせず、何が落ちたかを context として渡す
+  // （強制は Stop の checks フェーズが行う）。
+  const ruleContext = (r: { exitCode: number; stdout: string }): string => {
+    expect(r.exitCode).toBe(0)
+    const payload = JSON.parse(r.stdout) as {
+      decision?: string
+      hookSpecificOutput?: { hookEventName?: string; additionalContext?: string }
+    }
+    expect(payload.decision).toBeUndefined()
+    expect(payload.hookSpecificOutput?.hookEventName).toBe('PostToolUse')
+    return payload.hookSpecificOutput?.additionalContext ?? ''
+  }
+
+  test('failure is returned as additionalContext, not as a block', () =>
     withTmp(async (proj) => {
       writeGateYaml(proj, { rules: [{ match: '**/*.py', run: ['echo BOOM && false'] }] })
       writeChangedFiles(proj, 'sess1', 'x.py')
-      const r = await rules(proj)
-      expect(r.exitCode).toBe(2)
-      expect(r.stderr).toContain('BOOM')
-      expect(r.stdout).not.toContain('decision')
+      const context = ruleContext(await rules(proj))
+      expect(context).toContain('BOOM')
+      expect(context).toContain('止まる前にもう一度実行')
+      expect(context).not.toContain('今ここで修正')
     }))
 
-  test('failure returns only the log path, not the command output', () =>
+  test('failure returns the tail of the failed output and the log path, not the output of passing commands', () =>
     withTmp(async (proj) => {
       writeGateYaml(proj, {
         rules: [
@@ -251,16 +265,36 @@ describe('rules phase does not block the conversation', () => {
         ],
       })
       writeChangedFiles(proj, 'sess1', 'x.py')
-      const r = await rules(proj)
-      expect(r.exitCode).toBe(2)
-      expect(r.stderr).not.toContain('LINTERROR')
-      expect(r.stderr).not.toContain('GOODOUT')
-      expect(r.stderr).toContain('[gate] ok: ')
-      expect(r.stderr).toContain('[gate] fail: ')
-      const logpath = /\[gate\] log: (\/\S+)/.exec(r.stderr)?.[1] ?? ''
+      const context = ruleContext(await rules(proj))
+      expect(context).toContain('LINTERROR')
+      expect(context).not.toContain('GOODOUT')
+      expect(context).toContain('[gate] ok: ')
+      expect(context).toContain('[gate] fail: ')
+      const logpath = /\[gate\] log: (\/\S+)/.exec(context)?.[1] ?? ''
       expect(path.basename(logpath)).toStartWith('lint.')
       expect(fs.readFileSync(logpath, 'utf8')).toContain('LINTERROR')
-      expect(r.stderr).toContain('ログファイル')
+    }))
+
+  test('only the last lines of a long failed output are returned', () =>
+    withTmp(async (proj) => {
+      writeGateYaml(proj, { rules: [{ match: '**/*.py', run: [{ name: 'long', cmd: 'seq 1 100; false' }] }] })
+      writeChangedFiles(proj, 'sess1', 'x.py')
+      const context = ruleContext(await rules(proj))
+      expect(context).toContain('先頭 80 行省略')
+      expect(context).toContain('\n81\n')
+      expect(context).toContain('\n100\n')
+      expect(context).not.toContain('\n80\n')
+    }))
+
+  test('a failed output of very long lines is cut to its last characters', () =>
+    withTmp(async (proj) => {
+      writeGateYaml(proj, {
+        rules: [{ match: '**/*.py', run: [{ name: 'wide', cmd: "head -c 5000 /dev/zero | tr '\\0' a; echo; echo END; false" }] }],
+      })
+      writeChangedFiles(proj, 'sess1', 'x.py')
+      const context = ruleContext(await rules(proj))
+      expect(context).toContain('END')
+      expect(context.length).toBeLessThan(4000)
     }))
 })
 
@@ -279,7 +313,7 @@ describe('checks phase reruns rules that failed and were not fixed', () => {
   test('a stop after an unfixed rules failure reruns the rule and blocks', () =>
     withTmp(async (proj) => {
       setup(proj, 'sess1')
-      expect((await rules(proj)).exitCode).toBe(2)
+      expect(rulesFailed(await rules(proj))).toBe(true)
       expect(lines(failedPath(proj, 'sess1'))).toEqual(['x.py'])
       const r = await checks(proj)
       expect(r.exitCode).toBe(2)
@@ -292,7 +326,7 @@ describe('checks phase reruns rules that failed and were not fixed', () => {
   test('once fixed, the stop reruns the rule, clears the failure and reports success', () =>
     withTmp(async (proj) => {
       setup(proj, 'sess1')
-      expect((await rules(proj)).exitCode).toBe(2)
+      expect(rulesFailed(await rules(proj))).toBe(true)
       fs.rmSync(path.join(proj, 'broken'))
       const r = await checks(proj)
       expect(decisionOf(r.stdout).reason).toContain('検証がすべて通りました: lint ✓')
@@ -303,7 +337,7 @@ describe('checks phase reruns rules that failed and were not fixed', () => {
   test('a passing reserved check no longer hides the failed rule behind a success report', () =>
     withTmp(async (proj) => {
       setup(proj, 'sess1', true)
-      expect((await rules(proj)).exitCode).toBe(2)
+      expect(rulesFailed(await rules(proj))).toBe(true)
       const r = await checks(proj)
       expect(r.exitCode).toBe(2)
       expect(decisionOf(r.stdout).reason).not.toContain('検証がすべて通りました')
@@ -313,7 +347,7 @@ describe('checks phase reruns rules that failed and were not fixed', () => {
   test('a later rules run that passes drops the file from the failures', () =>
     withTmp(async (proj) => {
       setup(proj, 'sess1')
-      expect((await rules(proj)).exitCode).toBe(2)
+      expect(rulesFailed(await rules(proj))).toBe(true)
       fs.rmSync(path.join(proj, 'broken'))
       ok(await rules(proj))
       expect(exists(failedPath(proj, 'sess1'))).toBe(false)
@@ -323,7 +357,7 @@ describe('checks phase reruns rules that failed and were not fixed', () => {
   test('gives up after MAX_ATTEMPTS: the failure is dropped, the file stays in changed', () =>
     withTmp(async (proj) => {
       setup(proj, 'sess1')
-      expect((await rules(proj)).exitCode).toBe(2)
+      expect(rulesFailed(await rules(proj))).toBe(true)
       let r = await checks(proj)
       for (let i = 1; i < 5; i++) r = await checks(proj, 'sess1', { stopHookActive: true })
       expect(r.exitCode).toBe(0)
@@ -335,7 +369,7 @@ describe('checks phase reruns rules that failed and were not fixed', () => {
   test('a subagent stop blocks on its own failures', () =>
     withTmp(async (proj) => {
       setup(proj, 'sess1--a1')
-      expect((await rules(proj, 'sess1', { agentId: 'a1' })).exitCode).toBe(2)
+      expect(rulesFailed(await rules(proj, 'sess1', { agentId: 'a1' }))).toBe(true)
       ok(await checks(proj, 'sess1'))
       expect((await checks(proj, 'sess1', { agentId: 'a1' })).exitCode).toBe(2)
     }))
@@ -362,10 +396,9 @@ describe('checks phase failure stdout', () => {
       expect(r.exitCode).toBe(2)
       expect(r.stdout.trim()).not.toBe('')
       expect(() => JSON.parse(r.stdout)).not.toThrow()
-      // コマンドの出力は stderr にも理由にも載せず、ログファイルにだけ残す。
-      expect(r.stderr.toLowerCase()).not.toContain('no such file')
+      // 理由には失敗したコマンドの出力の末尾が載り、全文はログファイルに残る。
       const reason = JSON.parse(r.stdout).reason as string
-      expect(reason.toLowerCase()).not.toContain('no such file')
+      expect(reason.toLowerCase()).toContain('no such file')
       const logpath = /\[gate\] log: (\/\S+)/.exec(reason)?.[1] ?? ''
       expect(fs.readFileSync(logpath, 'utf8').toLowerCase()).toContain('no such file')
     }))
@@ -442,7 +475,7 @@ describe('worktree grouping (rules phase)', () => {
       const absFile = path.join(wt, 'pkg', 'foo.go')
       writeChangedFiles(proj, 'sess1', 'docs/readme.md', absFile)
       const r = await rules(proj, 'sess1', { stopHookActive: false })
-      expect(r.exitCode).toBe(2)
+      expect(rulesFailed(r)).toBe(true)
       // worktree 分は失敗したので元の絶対パス表記のまま CHANGED に残る
       expect(changedLines(proj, 'sess1')).toEqual([absFile])
       // main 分は run_checks が無いので、成功済みとして完全に手を離している（SIDECAR には退避しない）
@@ -467,7 +500,7 @@ describe('worktree grouping (rules phase)', () => {
       const ghost = path.join(proj, '.claude', 'worktrees', 'agent-ghost', 'pkg', 'foo.go')
       writeChangedFiles(proj, 'sess1', 'a/x.txt', ghost)
       const r = await rules(proj, 'sess1', { stopHookActive: false })
-      expect(r.exitCode).toBe(2)
+      expect(rulesFailed(r)).toBe(true)
       expect(changedLines(proj, 'sess1')).toEqual(['a/x.txt'])
       expect(exists(sidecarPath(proj, 'sess1'))).toBe(false)
     }))

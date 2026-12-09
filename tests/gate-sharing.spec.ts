@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { filesEnv, Gate, runGate } from '../src/gate.ts'
-import { checks, readTraceRecords, rules, writeChangedFiles, writeDeferred, writeGateYaml } from './helpers/gate.ts'
+import { checks, readTraceRecords, rules, rulesFailed, writeChangedFiles, writeDeferred, writeGateYaml } from './helpers/gate.ts'
 import { MISSING_DOGWOOD_BIN, makeIo, sharedDirOf, waitForSharedLock, withTmp } from './helpers/node-io.ts'
 
 const count = (file: string): number => (fs.existsSync(file) ? fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).length : 0)
@@ -43,7 +43,7 @@ describe('two agents running the same command', () => {
       const marker = setup(proj, 'echo boom; exit 1')
       const [r1, r2] = await both()(proj)
       expect(count(marker)).toBe(1)
-      expect([r1.exitCode, r2.exitCode]).toEqual([2, 2])
+      expect([rulesFailed(r1), rulesFailed(r2)]).toEqual([true, true])
       expect(r1.stderr).toContain('boom')
       expect(r2.stderr).toContain('boom')
       for (const id of ['sess1--a1', 'sess1--a2']) expect(readTraceRecords(proj, id).map((r) => r.kind)).toContain('error')

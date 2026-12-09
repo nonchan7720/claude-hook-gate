@@ -32,7 +32,7 @@ describe('feedback-inject', () => {
       const en = await runInject(tmp, 'en')
       expect(
         en.stdout.startsWith(
-          '# Confirmed feedback rules (count >= 3)\nThese rules were pointed out repeatedly and are confirmed. A hook blocks violations.\n\n',
+          '# Confirmed feedback rules (count >= 3)\nThe user has made these points repeatedly. Rules with enforce are also checked by a hook.\n\n',
         ),
       ).toBe(true)
       expect(en.stdout).toContain('■ high (pointed out 5 times so far)')

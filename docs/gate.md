@@ -21,7 +21,7 @@ sequenceDiagram
     C->>H: tries to stop
     H->>H: reruns the failed rules and runs consistency_checks
     alt something failed
-        H-->>C: block: the failed commands and their log paths
+        H-->>C: block: the end of each failed output and its log path
         C->>H: fixes it and tries to stop again
     else everything passed
         H-->>C: block (once): a summary of the result
@@ -33,9 +33,9 @@ Commands get the files concerned in the environment variable `CLAUDE_GATE_FILES`
 
 ## When something fails
 
-- **After an edit (`rules`).** The result only goes back to Claude as feedback; the turn continues. The failed files are remembered and the rule is rerun, on the current content, when Claude stops. If it still fails the stop is blocked, so a lint failure cannot be left behind.
-- **On stop.** The failed commands and their log paths are returned as the reason and Claude fixes them. After 5 blocks in a row it gives up.
-- **Output stays in the log.** The feedback carries no command output, only a `[gate] fail: ...` line and the log path (`.claude/.gate-status/logs/...`), to keep the conversation small.
+- **After an edit (`rules`).** A failure does not block anything: it goes back to Claude as information (`additionalContext`), since a change that is still in progress often fails its checks. The failed files are remembered and the rule is rerun, on the current content, when Claude stops. If it still fails the stop is blocked, so a lint failure cannot be left behind.
+- **On stop.** The failed commands are returned as the reason and Claude fixes them. After 5 blocks in a row it gives up.
+- **What the feedback carries.** For each failed command: a `[gate] fail: ...` line, the end of its output (the last 20 lines, at most 2,000 characters) and the log path (`.claude/.gate-status/logs/...`) with the full output. Commands that passed get one `[gate] ok: ...` line and no output, to keep the conversation small.
 
 ## Success report
 

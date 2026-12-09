@@ -305,36 +305,72 @@ func TestGatePhases(t *testing.T) {
 	})
 
 	t.Run("rules phase does not block the conversation", func(t *testing.T) {
-		t.Run("failure exits 2 with stderr and no stdout decision", func(t *testing.T) {
+		// 編集の途中で落ちるのは珍しくないので、rules フェーズの失敗はブロックせず、何が落ちたかを context として渡す
+		// （強制は Stop の checks フェーズが行う）。
+		ruleContext := func(t *testing.T, r ScriptResult) string {
+			t.Helper()
+			assert.Equal(t, 0, r.ExitCode)
+			var payload struct {
+				Decision           string `json:"decision"`
+				HookSpecificOutput struct {
+					HookEventName     string `json:"hookEventName"`
+					AdditionalContext string `json:"additionalContext"`
+				} `json:"hookSpecificOutput"`
+			}
+			require.NoError(t, json.Unmarshal([]byte(r.Stdout), &payload))
+			assert.Empty(t, payload.Decision)
+			assert.Equal(t, "PostToolUse", payload.HookSpecificOutput.HookEventName)
+			return payload.HookSpecificOutput.AdditionalContext
+		}
+
+		t.Run("failure is returned as additionalContext, not as a block", func(t *testing.T) {
 			proj := tmpProj(t)
 			WriteGateYaml(proj, Dict{"rules": gList(Dict{"match": "**/*.py", "run": gList("echo BOOM && false")})})
 			WriteChangedFiles(proj, "sess1", "x.py")
-			r := rules(proj)
-			assert.Equal(t, 2, r.ExitCode)
-			assert.Contains(t, r.Stderr, "BOOM")
-			assert.NotContains(t, r.Stdout, "decision")
+			context := ruleContext(t, rules(proj))
+			assert.Contains(t, context, "BOOM")
+			assert.Contains(t, context, "止まる前にもう一度実行")
+			assert.NotContains(t, context, "今ここで修正")
 		})
 
-		t.Run("failure returns only the log path, not the command output", func(t *testing.T) {
+		t.Run("failure returns the tail of the failed output and the log path, not the output of passing commands", func(t *testing.T) {
 			proj := tmpProj(t)
 			WriteGateYaml(proj, Dict{"rules": gList(Dict{"match": "**/*.py", "run": gList(
 				Dict{"name": "ok", "cmd": "printf 'GOOD%s' OUT"},
 				Dict{"name": "lint", "cmd": "printf 'LINT%s' ERROR && false"},
 			)})})
 			WriteChangedFiles(proj, "sess1", "x.py")
-			r := rules(proj)
-			assert.Equal(t, 2, r.ExitCode)
-			assert.NotContains(t, r.Stderr, "LINTERROR")
-			assert.NotContains(t, r.Stderr, "GOODOUT")
-			assert.Contains(t, r.Stderr, "[gate] ok: ")
-			assert.Contains(t, r.Stderr, "[gate] fail: ")
-			m := regexp.MustCompile(`\[gate\] log: (/\S+)`).FindStringSubmatch(r.Stderr)
+			context := ruleContext(t, rules(proj))
+			assert.Contains(t, context, "LINTERROR")
+			assert.NotContains(t, context, "GOODOUT")
+			assert.Contains(t, context, "[gate] ok: ")
+			assert.Contains(t, context, "[gate] fail: ")
+			m := regexp.MustCompile(`\[gate\] log: (/\S+)`).FindStringSubmatch(context)
 			require.NotNil(t, m)
 			assert.True(t, strings.HasPrefix(filepath.Base(m[1]), "lint."))
 			b, err := os.ReadFile(m[1])
 			require.NoError(t, err)
 			assert.Contains(t, string(b), "LINTERROR")
-			assert.Contains(t, r.Stderr, "ログファイル")
+		})
+
+		t.Run("only the last lines of a long failed output are returned", func(t *testing.T) {
+			proj := tmpProj(t)
+			WriteGateYaml(proj, Dict{"rules": gList(Dict{"match": "**/*.py", "run": gList(Dict{"name": "long", "cmd": "seq 1 100; false"})})})
+			WriteChangedFiles(proj, "sess1", "x.py")
+			context := ruleContext(t, rules(proj))
+			assert.Contains(t, context, "先頭 80 行省略")
+			assert.Contains(t, context, "\n81\n")
+			assert.Contains(t, context, "\n100\n")
+			assert.NotContains(t, context, "\n80\n")
+		})
+
+		t.Run("a failed output of very long lines is cut to its last characters", func(t *testing.T) {
+			proj := tmpProj(t)
+			WriteGateYaml(proj, Dict{"rules": gList(Dict{"match": "**/*.py", "run": gList(Dict{"name": "wide", "cmd": "head -c 5000 /dev/zero | tr '\\0' a; echo; echo END; false"})})})
+			WriteChangedFiles(proj, "sess1", "x.py")
+			context := ruleContext(t, rules(proj))
+			assert.Contains(t, context, "END")
+			assert.Less(t, len(context), 4000)
 		})
 	})
 
@@ -363,7 +399,7 @@ func TestGatePhases(t *testing.T) {
 		t.Run("a stop after an unfixed rules failure reruns the rule and blocks", func(t *testing.T) {
 			proj := tmpProj(t)
 			setup(proj, "sess1", false)
-			assert.Equal(t, 2, rules(proj).ExitCode)
+			assert.True(t, rulesFailed(rules(proj)))
 			assert.Equal(t, []string{"x.py"}, Lines(failedPath(proj, "sess1")))
 			r := checks(proj)
 			assert.Equal(t, 2, r.ExitCode)
@@ -377,7 +413,7 @@ func TestGatePhases(t *testing.T) {
 		t.Run("once fixed, the stop reruns the rule, clears the failure and reports success", func(t *testing.T) {
 			proj := tmpProj(t)
 			setup(proj, "sess1", false)
-			assert.Equal(t, 2, rules(proj).ExitCode)
+			assert.True(t, rulesFailed(rules(proj)))
 			require.NoError(t, os.Remove(filepath.Join(proj, "broken")))
 			r := checks(proj)
 			_, reason := decisionOf(r.Stdout)
@@ -389,7 +425,7 @@ func TestGatePhases(t *testing.T) {
 		t.Run("a passing reserved check no longer hides the failed rule behind a success report", func(t *testing.T) {
 			proj := tmpProj(t)
 			setup(proj, "sess1", true)
-			assert.Equal(t, 2, rules(proj).ExitCode)
+			assert.True(t, rulesFailed(rules(proj)))
 			r := checks(proj)
 			assert.Equal(t, 2, r.ExitCode)
 			_, reason := decisionOf(r.Stdout)
@@ -400,7 +436,7 @@ func TestGatePhases(t *testing.T) {
 		t.Run("a later rules run that passes drops the file from the failures", func(t *testing.T) {
 			proj := tmpProj(t)
 			setup(proj, "sess1", false)
-			assert.Equal(t, 2, rules(proj).ExitCode)
+			assert.True(t, rulesFailed(rules(proj)))
 			require.NoError(t, os.Remove(filepath.Join(proj, "broken")))
 			requireExit0(t, rules(proj))
 			assert.False(t, Exists(failedPath(proj, "sess1")))
@@ -410,7 +446,7 @@ func TestGatePhases(t *testing.T) {
 		t.Run("gives up after MAX_ATTEMPTS: the failure is dropped, the file stays in changed", func(t *testing.T) {
 			proj := tmpProj(t)
 			setup(proj, "sess1", false)
-			assert.Equal(t, 2, rules(proj).ExitCode)
+			assert.True(t, rulesFailed(rules(proj)))
 			r := checks(proj)
 			for i := 1; i < 5; i++ {
 				r = checks(proj, GateOpts{StopHookActive: true})
@@ -424,7 +460,7 @@ func TestGatePhases(t *testing.T) {
 		t.Run("a subagent stop blocks on its own failures", func(t *testing.T) {
 			proj := tmpProj(t)
 			setup(proj, "sess1--a1", false)
-			assert.Equal(t, 2, rules(proj, GateOpts{Session: "sess1", AgentID: "a1"}).ExitCode)
+			assert.True(t, rulesFailed(rules(proj, GateOpts{Session: "sess1", AgentID: "a1"})))
 			requireExit0(t, checks(proj, GateOpts{Session: "sess1"}))
 			assert.Equal(t, 2, checks(proj, GateOpts{Session: "sess1", AgentID: "a1"}).ExitCode)
 		})
@@ -455,11 +491,10 @@ func TestGatePhases(t *testing.T) {
 			assert.Equal(t, 2, r.ExitCode)
 			assert.NotEqual(t, "", strings.TrimSpace(r.Stdout))
 			require.True(t, json.Valid([]byte(r.Stdout)))
-			// コマンドの出力は stderr にも理由にも載せず、ログファイルにだけ残す。
-			assert.NotContains(t, strings.ToLower(r.Stderr), "no such file")
+			// 理由には失敗したコマンドの出力の末尾が載り、全文はログファイルに残る。
 			var payload struct{ Reason string }
 			require.NoError(t, json.Unmarshal([]byte(r.Stdout), &payload))
-			assert.NotContains(t, strings.ToLower(payload.Reason), "no such file")
+			assert.Contains(t, strings.ToLower(payload.Reason), "no such file")
 			m := regexp.MustCompile(`\[gate\] log: (/\S+)`).FindStringSubmatch(payload.Reason)
 			require.NotNil(t, m)
 			b, err := os.ReadFile(m[1])
@@ -547,7 +582,7 @@ func TestGatePhases(t *testing.T) {
 			absFile := filepath.Join(wt, "pkg", "foo.go")
 			WriteChangedFiles(proj, "sess1", "docs/readme.md", absFile)
 			r := rules(proj, GateOpts{StopHookActive: false})
-			assert.Equal(t, 2, r.ExitCode)
+			assert.True(t, rulesFailed(r))
 			// worktree 分は失敗したので元の絶対パス表記のまま CHANGED に残る
 			assert.Equal(t, []string{absFile}, ChangedLines(proj, "sess1"))
 			// main 分は run_checks が無いので、成功済みとして完全に手を離している（SIDECAR には退避しない）
@@ -572,7 +607,7 @@ func TestGatePhases(t *testing.T) {
 			ghost := filepath.Join(proj, ".claude", "worktrees", "agent-ghost", "pkg", "foo.go")
 			WriteChangedFiles(proj, "sess1", "a/x.txt", ghost)
 			r := rules(proj, GateOpts{StopHookActive: false})
-			assert.Equal(t, 2, r.ExitCode)
+			assert.True(t, rulesFailed(r))
 			assert.Equal(t, []string{"a/x.txt"}, ChangedLines(proj, "sess1"))
 			assert.False(t, Exists(SidecarPath(proj, "sess1")))
 		})

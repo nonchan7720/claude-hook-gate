@@ -137,7 +137,7 @@ func TestGateSharing(t *testing.T) {
 			marker := setup(proj, "echo boom; exit 1", nil)
 			r1, r2 := both(proj)
 			assert.Equal(t, 1, sharingCount(marker))
-			assert.Equal(t, []int{2, 2}, []int{r1.ExitCode, r2.ExitCode})
+			assert.Equal(t, []bool{true, true}, []bool{rulesFailed(r1), rulesFailed(r2)})
 			assert.Contains(t, r1.Stderr, "boom")
 			assert.Contains(t, r2.Stderr, "boom")
 			for _, id := range []string{"sess1--a1", "sess1--a2"} {

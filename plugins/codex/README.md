@@ -120,7 +120,7 @@ There is no settings screen; pass them as environment variables of the process t
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `FEEDBACK_GATE_LANG` | OS language | `ja` / `en` |
-| `FEEDBACK_GATE_AUTO_COUNT` | on | `false` turns off the automatic `count` increase |
+| `FEEDBACK_GATE_AUTO_COUNT` | off | `true` turns on the automatic `count` increase |
 | `FEEDBACK_GATE_AGENT_LAUNCH_GUARD` | off | `true` turns on the agent launch guard |
 | `FEEDBACK_GATE_ASK_AGENT_TYPES` | `code-implementer` | Agent types the launch guard asks about (separated by `,` or `;`) |
 | `FEEDBACK_GATE_ALLOW_RECIPIENTS` | `git-operator` | Recipients that need no confirmation |

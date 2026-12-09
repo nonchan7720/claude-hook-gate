@@ -13,6 +13,7 @@ import {
   readDeferred,
   readTraceRecords,
   rules,
+  rulesFailed,
   tracePath,
   writeChangedFiles,
   writeDeferred,
@@ -411,7 +412,7 @@ describe('policy decisions', () => {
   test('allow with a failing command records error', () =>
     withTmp(async (proj) => {
       const [fake] = policyProject(proj, [{ cmd: 'false', name: 'pkg-a' }])
-      expect((await rules(proj, 'sess1', { dogwoodBin: fake })).exitCode).toBe(2)
+      expect(rulesFailed(await rules(proj, 'sess1', { dogwoodBin: fake }))).toBe(true)
       expect(kinds(proj)).toEqual(['request', 'error'])
     }))
 

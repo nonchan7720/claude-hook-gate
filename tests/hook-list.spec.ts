@@ -110,7 +110,7 @@ describe('hookListCommand', () => {
       ])
       expect(model.feedback.rules[0]?.enforce).toEqual([{ event: 'pre_bash', severity: 'deny', fields: [['when', 'push --force']] }])
       expect(model.feedback.inactive).toEqual([{ name: 'old', reason: 'expires (2020-01-01) has passed', path: path.join(feedback, 'old.md') } as never])
-      expect(model.options).toEqual({ agentLaunchGuard: true, autoCount: true, language: 'en' })
+      expect(model.options).toEqual({ agentLaunchGuard: true, autoCount: false, language: 'en' })
     }))
 
   test('follows the language setting', () =>

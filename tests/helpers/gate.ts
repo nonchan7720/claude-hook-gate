@@ -138,3 +138,6 @@ export function writeFakeDogwood(dir: string, opts: FakeDogwoodOpts = {}): [stri
 
 export const readCalls = (calls: string): Array<{ argv: string[]; trace: string }> =>
   exists(calls) ? lines(calls).map((l) => JSON.parse(l) as { argv: string[]; trace: string }) : []
+
+/** rules フェーズが失敗を報告したか: ブロックせず（exit 0）、失敗を PostToolUse の additionalContext で渡す。 */
+export const rulesFailed = (r: ScriptResult): boolean => r.exitCode === 0 && r.stdout.includes('"additionalContext"') && r.stdout.includes('"PostToolUse"')

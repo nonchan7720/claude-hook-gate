@@ -7,10 +7,10 @@ notify:
   doneFallback: "応答が完了しました"
 
 inject:
-  header: "# 確定フィードバックルール（count >= 3）\\nこれらは繰り返し指摘された確定ルール。違反すると hook がブロックする。\\n\\n"
+  header: "# 確定フィードバックルール（count >= 3）\\nユーザーが繰り返し指摘してきたルール。enforce のあるルールは hook も検査する。\\n\\n"
   ruleTitle: "■ {{name}} (これまで {{count}} 回指摘されています)"
-  fileHeaderRead: "# {{files}} に適用されるフィードバックルール\\n今読んだファイルに適用される確定ルール。このファイルや同種のファイルを書くときに従うこと。違反すると hook がブロックする。\\n\\n"
-  fileHeaderEdit: "# {{files}} に適用されるフィードバックルール\\n今編集したファイルに適用される確定ルール。今回の編集をこれに照らして確かめ、以降の編集でも従うこと。違反すると hook がブロックする。\\n\\n"
+  fileHeaderRead: "# {{files}} に適用されるフィードバックルール\\n今読んだファイルに適用される確定ルール。このファイルや同種のファイルを書くときに当てはまる。\\n\\n"
+  fileHeaderEdit: "# {{files}} に適用されるフィードバックルール\\n今編集したファイルに適用される確定ルール。今回の編集とこのあとの編集に当てはまる。\\n\\n"
   brokenRules: "# 読めない feedback ルール\\n次のルールファイルが読めず無効になっています（enforce の要素だけが不正なものは、その要素だけが無効）。直すまで、その強制は効きません。ユーザーに伝えてください:"
 
 rules:
@@ -123,12 +123,13 @@ dogwood:
   badVerdict: "dogwood replay の verdict を解釈できませんでした: {{verdict}}"
 
 gate:
+  headOmitted: "…（先頭 {{n}} 行省略）"
   restOmitted: "…（以降省略）"
   failuresOmitted: "…（残り {{n}} 件の失敗は省略。各 [gate] log のパスを見てください）"
   policyNotFound: "=== [gate] policy に指定されたファイルが見つかりません: {{policy}}。ポリシー判定を行わず実行します。 ==="
   sharedResult: "[gate] 同じ実行が他のエージェントで走っていたため、その結果を受け取りました（実行側のログ: {{logpath}}）"
   timeout: "[gate] タイムアウト（{{seconds}}秒）で強制終了しました。無限ループやハングの可能性があります。"
-  failedOutputHeader: "--- 失敗したコマンド（出力は各ログファイルにあります） ---"
+  failedOutputHeader: "--- 失敗したコマンド（出力の末尾。全文は各ログファイルにあります） ---"
   nestedParallel: "=== [gate] ({{label}}) parallel の中に parallel はネストできません。失敗扱いにします。 ==="
   deferredNoCwd: "=== [gate] ({{label}}) cwd が存在しません: {{cwd}}。この控えを破棄します。 ==="
   cannotReadYaml: "gate.yaml を読めません: {{path}}"
@@ -142,7 +143,7 @@ gate:
   skipNoCwd: "[skip: cwd無し]"
   noteNoCwd: "(cwd が存在しません)"
   worktreeNotFound: "=== [gate] worktree が見つかりません: {{root}}。対象から外します。 ==="
-  rulesFailed: "[gate] 検証に失敗しました。直すまで終了（Stop）はブロックされ、完了報告もできません。コマンドの出力はここには載せていません。失敗したコマンドのログファイル（上の [gate] log: のパス）を開いてエラーを確認し、今ここで修正してください。"
+  rulesFailed: "[gate] この編集のあとのチェックが失敗しました（出力の末尾は下にあります）。変更の途中なら想定どおりのこともあります。失敗したチェックは止まる前にもう一度実行し、まだ失敗していれば停止はブロックされます。"
   rulesPassed: "[gate] rules フェーズ成功:\\n{{body}}"
   checkNotFound: "=== [gate] consistency_checks に \\"{{name}}\\" が見つかりません。スキップします。 ==="
   checkNotFoundSummary: "(check:{{name}}) 見つかりません、スキップ"
@@ -154,7 +155,7 @@ gate:
   checksPassed: "[gate] {{title}} 成功:\\n{{body}}"
   checksGaveUpStderr: "consistency checks が {{max}} 回連続失敗。ループを打ち切ります。手動確認を。"
   checksGaveUp: "[gate] consistency checks が{{max}}回連続で失敗したため打ち切りました。対象ファイルは未検証のまま CHANGED へ戻しました。手動で確認してください。今すぐ解除したい場合は新しいセッションを開始するか /clear を実行してください（SessionStart の reset-gate が状態ファイルを削除します）。"
-  checksFailed: "[gate] 検証に失敗しました（試行 {{attempt}}/{{max}}）。コマンドの出力はここには載せていません。失敗したコマンドのログファイル（[gate] log: のパス）を開いてエラーを確認し、修正を継続してください。"
+  checksFailed: "[gate] 検証に失敗しました（試行 {{attempt}}/{{max}}）。失敗したコマンドごとの出力の末尾は下にあります。全文はログファイル（[gate] log: のパス）にあります。"
   ymlTypo: "[gate] gate.yaml が見つかりませんが {{path}} があります。拡張子が yaml ではなく yml になっていないか確認してください。"
   policyUnevaluated: "=== [gate] ({{label}}) ポリシーを評価できないため今回はスキップしました（意図的な間引き。理由の調査は不要。控えに積んだので後で自動実行されます）［{{reason}}］ $ {{cmd}} ==="
   policySkipped: "=== [gate] ({{label}}) ポリシーにより今回はスキップしました（意図的な間引き。理由の調査は不要。控えに積んだので後で自動実行されます） $ {{cmd}} ==="

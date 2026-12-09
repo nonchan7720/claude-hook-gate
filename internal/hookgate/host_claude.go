@@ -8,7 +8,7 @@ func ClaudeOptionsFromEnv(env map[string]string) PluginOptions {
 	return PluginOptions{
 		Language:         opt("language"),
 		AgentLaunchGuard: opt("agentLaunchGuard") == "true",
-		AutoCount:        BoolPtr(opt("autoCount") != "false"),
+		AutoCount:        BoolPtr(opt("autoCount") == "true"),
 		RulesFile:        opt("rulesFile"),
 	}
 }

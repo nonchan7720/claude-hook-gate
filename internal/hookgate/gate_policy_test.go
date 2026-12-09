@@ -471,7 +471,7 @@ func TestGatePolicy(t *testing.T) {
 		t.Run("allow with a failing command records error", func(t *testing.T) {
 			proj := tmpProj(t)
 			fake, _ := policyProject(proj, gList(Dict{"cmd": "false", "name": "pkg-a"}), FakeDogwoodOpts{})
-			assert.Equal(t, 2, rules(proj, GateOpts{DogwoodBin: fake}).ExitCode)
+			assert.True(t, rulesFailed(rules(proj, GateOpts{DogwoodBin: fake})))
 			assert.Equal(t, []any{"request", "error"}, traceKinds(proj))
 		})
 

@@ -315,11 +315,12 @@ describe('PreToolUse', () => {
 const OLD_COMMIT_ENV = { ...process.env, GIT_AUTHOR_DATE: '@1600000000 +0000', GIT_COMMITTER_DATE: '@1600000000 +0000' }
 
 describe('PostToolUse', () => {
-  test('records the changed file and runs the rules phase; failures block', () =>
+  test('records the changed file and runs the rules phase; failures come back as context, not as a block', () =>
     withMod(async (m, proj) => {
       writeGateYaml(proj, { rules: [{ match: '**/*.py', run: ['echo lint-failed; exit 1'] }] })
       const r = (await m.call('classic.PostToolUse', { session_id: 'sess-1', tool_name: 'Edit', tool_input: { file_path: 'x.py' }, tool_response: {} })) as Out
-      expect(String(r.block)).toContain('lint-failed')
+      expect(r.block).toBeUndefined()
+      expect(String(r.additionalContext)).toContain('lint-failed')
       // 失敗したファイルは CHANGED に残る
       expect(fs.readFileSync(path.join(proj, '.claude', '.gate-status', 'changed_files.sess-1.txt'), 'utf8')).toBe('x.py\n')
     }))
@@ -348,7 +349,7 @@ describe('PostToolUse', () => {
         tool_response: {},
         tool_use_id: 'tu1',
       })) as Out
-      expect(String(r.block)).toContain('lint-failed')
+      expect(String(r.additionalContext)).toContain('lint-failed')
       expect(fs.readFileSync(path.join(proj, '.claude', '.gate-status', 'changed_files.sess-1.txt'), 'utf8')).toBe(`${path.join(proj, 'x.py')}\n`)
     }))
 
@@ -377,7 +378,7 @@ describe('PostToolUse', () => {
         tool_response: {},
         tool_use_id: 'tu1',
       })) as Out
-      expect(String(r.block)).toContain('lint-failed')
+      expect(String(r.additionalContext)).toContain('lint-failed')
       expect(fs.readFileSync(path.join(proj, '.claude', '.gate-status', 'changed_files.sess-1--a1.txt'), 'utf8')).toBe(`${path.join(proj, 'x.py')}\n`)
       expect(exists(path.join(proj, '.claude', '.gate-status', 'changed_files.sess-1.txt'))).toBe(false)
     }))

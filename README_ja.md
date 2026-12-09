@@ -154,7 +154,7 @@ sequenceDiagram
 | 設定 | 既定 | 内容 |
 | --- | --- | --- |
 | `language` | `auto` | メッセージの言語（`ja` / `en`。`auto` は OS の言語） |
-| `autoCount` | `true` | 違反を検出したらルールの `count` を 1 上げる |
+| `autoCount` | `false` | 違反を検出したらルールの `count` を 1 上げる |
 | `agentLaunchGuard` | `false` | サブエージェントへ指示を送る前に本文を見せて確認する |
 | `rulesFile` | `~/.claude/feedback-gate/feedback_rules.md` | 毎回注入する共通ルールファイルを差し替える |
 

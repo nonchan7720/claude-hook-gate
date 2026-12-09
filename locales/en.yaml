@@ -7,10 +7,10 @@ notify:
   doneFallback: "The response has finished"
 
 inject:
-  header: "# Confirmed feedback rules (count >= 3)\nThese rules were pointed out repeatedly and are confirmed. A hook blocks violations.\n\n"
+  header: "# Confirmed feedback rules (count >= 3)\nThe user has made these points repeatedly. Rules with enforce are also checked by a hook.\n\n"
   ruleTitle: "■ {{name}} (pointed out {{count}} times so far)"
-  fileHeaderRead: "# Feedback rules for {{files}}\nThese confirmed rules apply to the file you just read. Follow them when you edit it or write files like it. A hook blocks violations.\n\n"
-  fileHeaderEdit: "# Feedback rules for {{files}}\nThese confirmed rules apply to the file you just edited. Check that edit against them and follow them in the edits that follow. A hook blocks violations.\n\n"
+  fileHeaderRead: "# Feedback rules for {{files}}\nConfirmed rules for the file you just read. They apply when you edit it or write files like it.\n\n"
+  fileHeaderEdit: "# Feedback rules for {{files}}\nConfirmed rules for the file you just edited. They apply to this edit and the ones that follow.\n\n"
   brokenRules: "# Unreadable feedback rules\nThe following rule files could not be read and are disabled (where only an enforce entry is invalid, only that entry is disabled). Their enforcement does not work until they are fixed. Tell the user:"
 
 rules:
@@ -123,12 +123,13 @@ dogwood:
   badVerdict: "could not interpret the verdict of dogwood replay: {{verdict}}"
 
 gate:
+  headOmitted: "… (first {{n}} lines omitted)"
   restOmitted: "… (rest omitted)"
   failuresOmitted: "… ({{n}} more failures omitted; see the [gate] log path of each)"
   policyNotFound: "=== [gate] The policy file was not found: {{policy}}. Running without policy evaluation. ==="
   sharedResult: "[gate] The same run was in progress in another agent, so its result was taken over (log of the running side: {{logpath}})"
   timeout: "[gate] Killed after the timeout ({{seconds}}s). The command may be in an infinite loop or hung."
-  failedOutputHeader: "--- failed commands (the output is in each log file) ---"
+  failedOutputHeader: "--- failed commands (the end of the output; the full output is in each log file) ---"
   nestedParallel: "=== [gate] ({{label}}) parallel cannot be nested inside parallel. Treated as a failure. ==="
   deferredNoCwd: "=== [gate] ({{label}}) cwd does not exist: {{cwd}}. Dropping this deferred entry. ==="
   cannotReadYaml: "cannot read gate.yaml: {{path}}"
@@ -142,7 +143,7 @@ gate:
   skipNoCwd: "[skip: no cwd]"
   noteNoCwd: "(cwd does not exist)"
   worktreeNotFound: "=== [gate] worktree not found: {{root}}. Excluding it. ==="
-  rulesFailed: "[gate] Verification failed. Stopping (and reporting the work as done) is blocked until it is fixed. The command output is not shown here: open the log file of each failed command (the [gate] log: path above), find the errors and fix them now."
+  rulesFailed: "[gate] A check failed after this edit (the end of its output is below). While a change is still in progress this can be expected. The failed checks run again before you stop, and the stop is blocked while they still fail."
   rulesPassed: "[gate] rules phase passed:\n{{body}}"
   checkNotFound: "=== [gate] \"{{name}}\" was not found in consistency_checks. Skipping. ==="
   checkNotFoundSummary: "(check:{{name}}) not found, skipped"
@@ -154,7 +155,7 @@ gate:
   checksPassed: "[gate] {{title}} passed:\n{{body}}"
   checksGaveUpStderr: "consistency checks failed {{max}} times in a row. Giving up the loop; please check manually."
   checksGaveUp: "[gate] Gave up because consistency checks failed {{max}} times in a row. The target files were returned to CHANGED unverified. Please check them manually. To clear this now, start a new session or run /clear (reset-gate on SessionStart removes the state files)."
-  checksFailed: "[gate] Verification failed (attempt {{attempt}}/{{max}}). The command output is not shown here: open the log file of each failed command (the [gate] log: path) to find the errors, and keep fixing."
+  checksFailed: "[gate] Verification failed (attempt {{attempt}}/{{max}}). The end of the output of each failed command is below; the full output is in its log file (the [gate] log: path)."
   ymlTypo: "[gate] gate.yaml was not found but {{path}} exists. Check whether the extension is yml instead of yaml."
   policyUnevaluated: "=== [gate] ({{label}}) Skipped this time because the policy could not be evaluated (intentional throttling; no need to investigate. Queued, so it runs automatically later) [{{reason}}] $ {{cmd}} ==="
   policySkipped: "=== [gate] ({{label}}) Skipped this time by policy (intentional throttling; no need to investigate. Queued, so it runs automatically later) $ {{cmd}} ==="

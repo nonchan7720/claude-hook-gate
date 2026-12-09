@@ -15,13 +15,13 @@ import (
 type PluginOptions struct {
 	Language         string
 	AgentLaunchGuard bool
-	// AutoCount が nil なら既定（true。TS の undefined）。
+	// AutoCount が nil なら既定（false。TS の undefined）。違反の検出（正規表現）だけでルールを強めないため、明示的に有効にしたときだけ上げる。
 	AutoCount *bool
 	RulesFile string
 }
 
-// AutoCountEnabled は autoCount が有効か（未指定は true）。
-func (o PluginOptions) AutoCountEnabled() bool { return o.AutoCount == nil || *o.AutoCount }
+// AutoCountEnabled は autoCount が有効か（未指定は false）。
+func (o PluginOptions) AutoCountEnabled() bool { return o.AutoCount != nil && *o.AutoCount }
 
 // HookRun は 1 イベント分の結果。Stderr は正常終了（exit 0）した段が出したもの（warn など）。block の理由（exit 2）は Outcome に入る。
 type HookRun struct {

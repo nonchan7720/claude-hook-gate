@@ -44,8 +44,8 @@ func TestGuardsTool(t *testing.T) {
 }
 
 func TestPluginOptionsAutoCount(t *testing.T) {
-	t.Run("undefined means true", func(t *testing.T) {
-		assert.True(t, PluginOptions{}.AutoCountEnabled())
+	t.Run("undefined means false", func(t *testing.T) {
+		assert.False(t, PluginOptions{}.AutoCountEnabled())
 		assert.True(t, PluginOptions{AutoCount: BoolPtr(true)}.AutoCountEnabled())
 		assert.False(t, PluginOptions{AutoCount: BoolPtr(false)}.AutoCountEnabled())
 	})

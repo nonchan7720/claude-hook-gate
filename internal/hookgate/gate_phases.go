@@ -570,10 +570,14 @@ func (g *Gate) runRulesPhase() int {
 
 	g.applyRulesResult(changed.order, changed.rawByKey, res)
 
+	// 失敗してもブロックしない。編集の途中では落ちるのが普通のこともあるので、何が落ちたか（出力の末尾とログのパス）を
+	// context として渡すだけにする。直っていなければ Stop の checks フェーズが同じ rule を再実行してブロックする。
 	if failed {
-		g.writeErr(strings.Join(append(append([]string{}, g.Status...), logs...), "\n") + "\n")
-		g.writeErr(g.T("gate.rulesFailed") + "\n")
-		return 2
+		body := strings.Join(append(append([]string{g.T("gate.rulesFailed")}, g.Status...), logs...), "\n")
+		context := g.WithDetails(body)
+		g.writeErr(context + "\n")
+		g.print(OMap{{"hookSpecificOutput", OMap{{"hookEventName", "PostToolUse"}, {"additionalContext", context}}}})
+		return 0
 	}
 	if len(summary) > 0 || len(g.Status) > 0 {
 		ok := make([]string, len(summary))

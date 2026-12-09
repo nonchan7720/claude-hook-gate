@@ -196,7 +196,7 @@ describe('Stop / SubagentStop', () => {
       expect(r.json?.reason).toContain('検証に失敗しました（試行')
     }))
 
-  test('block: the reason has the log path, not the output of the failed check', () =>
+  test('block: the reason has the end of the output of the failed check and its log path', () =>
     withEnv(async (env) => {
       writeGateYaml(env.proj, {
         rules: [{ match: '**/*.py', run: ['true'], run_checks: ['chk'] }],
@@ -208,8 +208,8 @@ describe('Stop / SubagentStop', () => {
       const reason = r.json?.reason ?? ''
       expect(reason).toContain('検証に失敗しました（試行')
       expect(reason).toContain('[gate] log:')
-      // 出力は 1 行も載せない（ログファイルにだけ残す）。
-      expect(reason).not.toMatch(/^500$/m)
+      // 出力は末尾だけを載せる（全文はログファイルにだけ残す）。
+      expect(reason).toMatch(/^500$/m)
       expect(reason).not.toMatch(/^1$/m)
     }))
 

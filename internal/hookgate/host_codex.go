@@ -27,7 +27,7 @@ func CodexOptionsFromEnv(env map[string]string) PluginOptions {
 		// FEEDBACK_GATE_LANG は ResolveLang（i18n.go）が直接読む。
 		Language:         env["CLAUDE_PLUGIN_OPTION_language"],
 		AgentLaunchGuard: pick("AGENT_LAUNCH_GUARD", "agentLaunchGuard") == "true",
-		AutoCount:        BoolPtr(pick("AUTO_COUNT", "autoCount") != "false"),
+		AutoCount:        BoolPtr(pick("AUTO_COUNT", "autoCount") == "true"),
 		RulesFile:        pick("RULES_FILE", "rulesFile"),
 	}
 }
