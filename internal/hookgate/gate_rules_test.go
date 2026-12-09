@@ -203,9 +203,9 @@ func TestGateRules(t *testing.T) {
 			proj := tmpProj(t)
 			WriteGateYaml(proj, Dict{"rules": gList(Dict{"match": "**/*.py", "per_file_dir": "bogus", "run": gList("echo hi")})})
 			WriteChangedFiles(proj, "sess1", "x.py")
-			// rules フェーズの失敗は会話をブロックしないが、exit 2 で stderr 通知される
+			// rules フェーズの失敗は会話をブロックせず、additionalContext で知らせる
 			r := rules(proj)
-			assert.Equal(t, 2, r.ExitCode)
+			assert.True(t, rulesFailed(r))
 			assert.Contains(t, r.Stderr, "'bogus'")
 		})
 	})
@@ -319,7 +319,7 @@ func TestGateRules(t *testing.T) {
 			WriteGateYaml(proj, Dict{"rules": gList(Dict{"match": "**/*.py", "run": gList("echo passed-cmd", "echo boom-detail; exit 1")})})
 			WriteChangedFiles(proj, "sess1", "x.py")
 			r := rules(proj)
-			assert.Equal(t, 2, r.ExitCode)
+			assert.True(t, rulesFailed(r))
 			assert.Regexp(t, `\[gate\] ok: \. \$ echo passed-cmd \(`, r.Stderr)
 			assert.Regexp(t, `\[gate\] fail: \. \$ echo boom-detail; exit 1 \(`, r.Stderr)
 			assert.Contains(t, r.Stderr, "boom-detail")

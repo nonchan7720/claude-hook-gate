@@ -12,6 +12,7 @@ import {
   gate,
   lines,
   read,
+  rulesFailed,
   checks as runChecks,
   rules as runRules,
   touch,
@@ -190,9 +191,9 @@ describe('invalid per_file_dir value', () => {
     withTmp(async (proj) => {
       writeGateYaml(proj, { rules: [{ match: '**/*.py', per_file_dir: 'bogus', run: ['echo hi'] }] })
       writeChangedFiles(proj, 'sess1', 'x.py')
-      // rules フェーズの失敗は会話をブロックしないが、exit 2 で stderr 通知される
+      // rules フェーズの失敗は会話をブロックせず、additionalContext で知らせる
       const r = await runRules(proj)
-      expect(r.exitCode).toBe(2)
+      expect(rulesFailed(r)).toBe(true)
       expect(r.stderr).toContain("'bogus'")
     }))
 })
@@ -298,7 +299,7 @@ describe('status lines', () => {
       writeGateYaml(proj, { rules: [{ match: '**/*.py', run: ['echo passed-cmd', 'echo boom-detail; exit 1'] }] })
       writeChangedFiles(proj, 'sess1', 'x.py')
       const r = await runRules(proj)
-      expect(r.exitCode).toBe(2)
+      expect(rulesFailed(r)).toBe(true)
       expect(r.stderr).toMatch(/\[gate\] ok: \. \$ echo passed-cmd \(/)
       expect(r.stderr).toMatch(/\[gate\] fail: \. \$ echo boom-detail; exit 1 \(/)
       expect(r.stderr).toContain('boom-detail')

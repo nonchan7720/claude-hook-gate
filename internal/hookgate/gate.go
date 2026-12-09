@@ -149,6 +149,8 @@ const (
 
 	gatePrincipal      = `Gate::Agent::"gate"`
 	gateStatusCmdMax   = 100     // 文字。1 行ログに載せるコマンドの最大長
+	gateFailTailLines  = 20      // 失敗コマンド1本あたりに載せる出力の末尾行数
+	gateFailTailChars  = 2000    // 失敗コマンド1本あたりに載せる出力の末尾の最大文字数（長い行が並ぶ出力向け）
 	gateFailDetailMax  = 12000   // 失敗詳細全体の最大文字数
 	gateUnmatchedShown = 5       // どのルールにもマッチしなかったファイルを 1 行に列挙する最大数
 	gateMaxTimeoutMs   = 600_000 // $.process.run の上限（10 分）
@@ -622,6 +624,22 @@ func SummarizeCmds(cmds []any) string {
 		}
 	}
 	return strings.Join(parts, " ; ")
+}
+
+// TailOutput は失敗したコマンドの出力を末尾 gateFailTailLines 行・gateFailTailChars 文字に切り詰める。行を切ったときは先頭に省略表示を、
+// 文字で切ったときは … を付ける。エラーは出力の末尾に出ることが多いので末尾を残す（全文はログファイルにある）。
+func TailOutput(lang Lang, out string) string {
+	lines := gateNewlineRe.Split(gateTrimEnd(out), -1)
+	var head []string
+	if len(lines) > gateFailTailLines {
+		head = []string{Tr(lang)("gate.headOmitted", map[string]any{"n": len(lines) - gateFailTailLines})}
+		lines = lines[len(lines)-gateFailTailLines:]
+	}
+	tail := strings.Join(lines, "\n")
+	if gateJSLen(tail) > gateFailTailChars {
+		tail = "…" + gateJSSlice(tail, -gateFailTailChars, gateJSLen(tail))
+	}
+	return strings.Join(append(head, tail), "\n")
 }
 
 // FailureDetails は失敗詳細を1つの文字列にまとめる。全体が上限を超えたら残りは省略して log を見るよう促す。

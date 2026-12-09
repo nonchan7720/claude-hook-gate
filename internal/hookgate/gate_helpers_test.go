@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 
@@ -211,4 +212,9 @@ func TestFakeDogwood(t *testing.T) {
 		require.Len(t, got, 1)
 		assert.Equal(t, []string{"replay", "p.dw"}, got[0].Argv)
 	})
+}
+
+// rulesFailed は rules フェーズが失敗を報告したか: ブロックせず（exit 0）、失敗を PostToolUse の additionalContext で渡す。
+func rulesFailed(r ScriptResult) bool {
+	return r.ExitCode == 0 && strings.Contains(r.Stdout, `"additionalContext"`) && strings.Contains(r.Stdout, `"PostToolUse"`)
 }
