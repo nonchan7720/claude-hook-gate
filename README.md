@@ -154,7 +154,7 @@ Set them on the `/plugin` install screen, or later in `/config`.
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `language` | `auto` | Language of the messages (`ja` / `en`; `auto` follows the OS) |
-| `autoCount` | `true` | Raise a rule's `count` by 1 when a violation is detected |
+| `autoCount` | `false` | Raise a rule's `count` by 1 when a violation is detected |
 | `agentLaunchGuard` | `false` | Show the prompt and ask before sending instructions to a subagent |
 | `rulesFile` | `~/.claude/feedback-gate/feedback_rules.md` | Replace the shared rules file that is injected into every prompt |
 

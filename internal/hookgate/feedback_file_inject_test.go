@@ -185,7 +185,7 @@ func TestFeedbackFileInject(t *testing.T) {
 			fbtFileRule(fb, "go_errors", 3, "files: '**/*.go'\n")
 			en := FeedbackFileInject(fbtFileIo(proj, fb, LangEN), fbtRead(filepath.Join(proj, "a.go"), "sess-1"))
 			text := fbtContext(t, en.Stdout)
-			assert.True(t, strings.HasPrefix(text, "# Feedback rules for a.go\nThese confirmed rules apply to the file you just read."), text)
+			assert.True(t, strings.HasPrefix(text, "# Feedback rules for a.go\nConfirmed rules for the file you just read. They apply when you edit it or write files like it."), text)
 			assert.Contains(t, text, "■ go_errors (pointed out 3 times so far)")
 			rel := FeedbackFileInject(fbtFileIo(proj, fb, LangEN), fbtRead("b.go", "sess-2"))
 			assert.Contains(t, fbtContext(t, rel.Stdout), "# Feedback rules for b.go")

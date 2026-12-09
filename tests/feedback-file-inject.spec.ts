@@ -163,7 +163,11 @@ describe('feedback-file-inject', () => {
     withDirs(async (proj, fb) => {
       writeRule(fb, 'go_errors', 3, "files: '**/*.go'\n")
       const en = await feedbackFileInject(ioFor(proj, fb, 'en'), read(path.join(proj, 'a.go')))
-      expect(context(en.stdout).startsWith('# Feedback rules for a.go\nThese confirmed rules apply to the file you just read.')).toBe(true)
+      expect(
+        context(en.stdout).startsWith(
+          '# Feedback rules for a.go\nConfirmed rules for the file you just read. They apply when you edit it or write files like it.',
+        ),
+      ).toBe(true)
       expect(context(en.stdout)).toContain('■ go_errors (pointed out 3 times so far)')
       // 相対パスの file_path もプロジェクト相対で判定する
       const rel = await feedbackFileInject(ioFor(proj, fb, 'en'), read('b.go', 'sess-2'))

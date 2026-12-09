@@ -52,7 +52,7 @@ async function readEnv($: Engine): Promise<EnvVars> {
 }
 
 /** options はプラグイン設定（userConfig）。`language` がメッセージの言語を決める（auto なら OS の言語設定）。
- * `autoCount` が false なら違反時の count の自動引き上げをしない（既定 true）。 */
+ * `autoCount` が true のときだけ違反時に count を自動で上げる（既定 false: 違反の検出だけでルールを強めない）。 */
 export async function createIo($: Engine, options: Readonly<Record<string, unknown>> = {}): Promise<Io> {
   const [env, projectDir, cwd] = await Promise.all([readEnv($), $.session.root(), $.session.cwd()])
   const lang = resolveLang(env, options.language)
@@ -95,7 +95,7 @@ export async function createIo($: Engine, options: Readonly<Record<string, unkno
   return {
     env,
     lang,
-    autoCount: options.autoCount !== false,
+    autoCount: options.autoCount === true,
     projectDir,
     cwd,
     pluginRoot: $.plugin.root,

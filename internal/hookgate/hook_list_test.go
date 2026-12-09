@@ -187,7 +187,7 @@ func TestHookListMain(t *testing.T) {
 	assert.Equal(t, "no_force", model.Feedback.Rules[0].Name)
 	assert.Equal(t, []HookListEnforce{{Event: "pre_bash", Severity: "deny", Fields: []HookListPair{{"when", "push --force"}}}}, model.Feedback.Rules[0].Enforce)
 	assert.Equal(t, []HookListInactive{{Name: "old", Reason: "expires (2020-01-01) has passed", Path: filepath.Join(feedback, "old.md")}}, model.Feedback.Inactive)
-	assert.Equal(t, HookListOptions{AgentLaunchGuard: true, AutoCount: true, Language: "en"}, model.Options)
+	assert.Equal(t, HookListOptions{AgentLaunchGuard: true, AutoCount: false, Language: "en"}, model.Options)
 }
 
 func TestHookListOpenInBrowser(t *testing.T) {

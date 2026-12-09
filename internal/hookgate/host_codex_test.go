@@ -93,7 +93,9 @@ func TestCodexHostNormalize(t *testing.T) {
 		o := CodexHost.Options(map[string]string{"CLAUDE_PLUGIN_OPTION_agentLaunchGuard": "true", "CLAUDE_PLUGIN_OPTION_language": "en"})
 		assert.Equal(t, "en", o.Language)
 		assert.True(t, o.AgentLaunchGuard)
-		assert.True(t, o.AutoCountEnabled())
+		assert.False(t, o.AutoCountEnabled())
+		assert.True(t, CodexHost.Options(map[string]string{"FEEDBACK_GATE_AUTO_COUNT": "true"}).AutoCountEnabled())
+		assert.True(t, CodexHost.Options(map[string]string{"CLAUDE_PLUGIN_OPTION_autoCount": "true"}).AutoCountEnabled())
 	})
 
 	t.Run("FEEDBACK_GATE_<KEY> wins over CLAUDE_PLUGIN_OPTION_<key>, even when empty", func(t *testing.T) {

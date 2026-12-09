@@ -7,7 +7,7 @@ Set them on the `/plugin` install screen, or later in `/config`.
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `language` | `auto` | Language of the messages |
-| `autoCount` | `true` | Raise a rule's `count` by 1 when a violation is detected |
+| `autoCount` | `false` | Raise a rule's `count` by 1 when a violation is detected |
 | `agentLaunchGuard` | `false` | Ask before sending instructions to a subagent |
 | `rulesFile` | `~/.claude/feedback-gate/feedback_rules.md` | The shared rules file injected into every prompt (see [Shared rules file](files.md#shared-rules-file)) |
 
@@ -27,14 +27,16 @@ Environment variables change the targets (lists separated by `,` or `;`).
 
 ## Automatic count increase
 
-When a hook detects a rule violation, it raises the `count` in that rule's file by 1. Repeating the mistake moves the rule from warn to ask / block to deny.
+Off by default. When it is on and a hook detects a rule violation, the hook raises the `count` in that rule's file by 1. Repeating the mistake moves the rule from warn to ask / block to deny.
+
+It is off by default because a detection is a pattern match: a false positive would harden the rule, up to deny, without anyone confirming it. With it off, violations are still logged, and `/correct` proposes the count bumps from that log for you to accept (`/correct apply`).
 
 - It is raised once per session per rule, up to 5.
 - Only the `count: N` line of the frontmatter is rewritten. A rule without a numeric `count` is left alone.
 - The current decision uses the `count` from before the increase; the new level applies from the next violation.
 - The increase is mentioned in one line of the reason, so Claude sees it too.
 
-Set `autoCount` to `false` to turn it off.
+Set `autoCount` to `true` to turn it on.
 
 ## Language of the messages
 

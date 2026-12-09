@@ -137,7 +137,7 @@ test('PreToolUse: 別ファイルのルールが壊れていても（YAML・正�
   expect(p.additionalContext?.[1]).toContain('- /h/.claude/feedback/zz_yaml.md: ファイルを読めません: ')
 })
 
-test('PreToolUse: 違反したルールの count を自動で上げ、同じセッションでは 1 回だけ', async ($, on) => {
+test('PreToolUse: autoCount が true なら違反したルールの count を自動で上げ、同じセッションでは 1 回だけ', { options: { autoCount: true } }, async ($, on) => {
   const { files } = setup(on, {
     '/h/.claude/feedback/no_rm.md': rule('no_rm', 3, "enforce:\n  - event: pre_bash\n    when: 'rm -rf'\n    message: forbidden\n    severity: deny\n"),
   })
@@ -151,6 +151,15 @@ test('PreToolUse: 違反したルールの count を自動で上げ、同じセ�
 })
 
 test('PreToolUse: autoCount が false なら count を上げない', { options: { autoCount: false } }, async ($, on) => {
+  const { files } = setup(on, {
+    '/h/.claude/feedback/no_rm.md': rule('no_rm', 3, "enforce:\n  - event: pre_bash\n    when: 'rm -rf'\n    message: forbidden\n    severity: deny\n"),
+  })
+  const r = await $.tool.call({ tool: 'Bash', command: 'rm -rf x' })
+  expect(r.text).not.toContain('上げました')
+  expect(files['/h/.claude/feedback/no_rm.md']).toContain('\ncount: 3\n')
+})
+
+test('PreToolUse: autoCount が未設定（既定）なら count を上げない', async ($, on) => {
   const { files } = setup(on, {
     '/h/.claude/feedback/no_rm.md': rule('no_rm', 3, "enforce:\n  - event: pre_bash\n    when: 'rm -rf'\n    message: forbidden\n    severity: deny\n"),
   })
@@ -215,13 +224,14 @@ test('PostToolUse: gate.yaml が無ければ何も記録せず、対象外ツー
   expect(runs).toEqual([])
 })
 
-test('PostToolUse: 変更ファイルを記録し、rules フェーズの失敗は block になる', async ($, on) => {
+test('PostToolUse: 変更ファイルを記録し、rules フェーズの失敗は block ではなく context で返す', async ($, on) => {
   const files: Files = { '/proj/.claude/gate.yaml': JSON.stringify({ rules: [{ match: '**/*.py', run: ['echo lint failed; exit 1'] }] }) }
   const { runs } = setup(on, files, {}, (argv) => (argv[0] === 'sh' ? { exitCode: 1, stdout: 'lint failed\n' } : { exitCode: 0, stdout: '' }))
   const r = await $.classic.PostToolUse({ session_id: 'sess-1', tool_name: 'Edit', tool_input: { file_path: 'x.py' }, tool_response: {}, tool_use_id: 't1' })
   expect(files['/proj/.claude/.gate-status/changed_files.sess-1.txt']).toBe('x.py\n')
   expect(runs.some((a) => a[0] === 'sh')).toBe(true)
-  expect(r.block).toContain('lint failed')
+  expect(r.block).toBeUndefined()
+  expect(r.additionalContext?.join('\n')).toContain('lint failed')
 })
 
 // Bash の変更検出: git rev-parse は /proj、ls-files は src/a.ts（未追跡）を返す。それ以外の git は空で成功。

@@ -26,10 +26,12 @@ func TestClaudeHost(t *testing.T) {
 				"CLAUDE_PLUGIN_OPTION_rulesFile":        "/r.md",
 			}))
 		empty := ClaudeHost.Options(map[string]string{})
-		assert.Equal(t, PluginOptions{Language: "", AgentLaunchGuard: false, AutoCount: BoolPtr(true), RulesFile: ""}, empty)
-		assert.True(t, empty.AutoCountEnabled())
+		// autoCount は明示的に true にしたときだけ有効（違反の検出だけでルールを強めない）。
+		assert.Equal(t, PluginOptions{Language: "", AgentLaunchGuard: false, AutoCount: BoolPtr(false), RulesFile: ""}, empty)
+		assert.False(t, empty.AutoCountEnabled())
 		assert.False(t, ClaudeHost.Options(map[string]string{"CLAUDE_PLUGIN_OPTION_autoCount": "false"}).AutoCountEnabled())
-		assert.True(t, PluginOptions{}.AutoCountEnabled())
+		assert.True(t, ClaudeHost.Options(map[string]string{"CLAUDE_PLUGIN_OPTION_autoCount": "true"}).AutoCountEnabled())
+		assert.False(t, PluginOptions{}.AutoCountEnabled())
 	})
 
 	t.Run("normalize は素通し、render は classic の JSON", func(t *testing.T) {

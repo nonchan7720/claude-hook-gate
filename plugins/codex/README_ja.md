@@ -120,7 +120,7 @@ Codex の `workspace-write` モードは、プロジェクトの `.agents/` と 
 | 変数 | 既定 | 内容 |
 | --- | --- | --- |
 | `FEEDBACK_GATE_LANG` | OS の言語 | `ja` / `en` |
-| `FEEDBACK_GATE_AUTO_COUNT` | 有効 | `false` で `count` の自動引き上げを止める |
+| `FEEDBACK_GATE_AUTO_COUNT` | 無効 | `true` で `count` の自動引き上げを有効にする |
 | `FEEDBACK_GATE_AGENT_LAUNCH_GUARD` | 無効 | `true` でエージェント起動ガードを有効にする |
 | `FEEDBACK_GATE_ASK_AGENT_TYPES` | `code-implementer` | 起動ガードが確認するエージェント種別（`,` か `;` 区切り） |
 | `FEEDBACK_GATE_ALLOW_RECIPIENTS` | `git-operator` | 確認なしで送ってよい宛先 |

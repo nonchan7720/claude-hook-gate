@@ -46,7 +46,7 @@ func TestFeedbackInject(t *testing.T) {
 			assert.Contains(t, ja.Stdout, "■ high (これまで 5 回指摘されています)")
 			en := fbtRunInject(tmp, LangEN)
 			assert.True(t, strings.HasPrefix(en.Stdout,
-				"# Confirmed feedback rules (count >= 3)\nThese rules were pointed out repeatedly and are confirmed. A hook blocks violations.\n\n"))
+				"# Confirmed feedback rules (count >= 3)\nThe user has made these points repeatedly. Rules with enforce are also checked by a hook.\n\n"))
 			assert.Contains(t, en.Stdout, "■ high (pointed out 5 times so far)")
 			assert.Contains(t, en.Stdout, "high の本文の第一段落")
 		})

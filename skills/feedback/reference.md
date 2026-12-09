@@ -38,8 +38,8 @@ count: 1                      # bare integer; the hooks rewrite only this line
 - `count` thresholds: `1-2` provisional (not injected; `warn` when enforced), `3-4`
   confirmed (injected on every prompt, or on touching a matching file for a rule with
   `files`; `ask` on pre_* events, `block` on post_edit / stop_check), `>= 5` `deny` /
-  `block` everywhere. The hooks raise `count` by 1 the
-  first time a rule is violated in a session (up to 5; plugin setting `autoCount`).
+  `block` everywhere. With the plugin setting `autoCount` on (off by default), the hooks
+  raise `count` by 1 the first time a rule is violated in a session (up to 5).
   `/correct apply` raises it to 3 or 5 based on the violation log.
 
 ## Scope keys (all optional; a rule is active only when every key that is set is satisfied)
