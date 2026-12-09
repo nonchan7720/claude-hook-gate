@@ -1602,7 +1602,7 @@ async function createIo($, options = {}) {
   return {
     env,
     lang,
-    autoCount: options.autoCount !== false,
+    autoCount: options.autoCount === true,
     projectDir,
     cwd,
     pluginRoot: $.plugin.root,
@@ -2430,6 +2430,8 @@ var FILES_ENV_KEY = "CLAUDE_GATE_FILES";
 var DOGWOOD_FALLBACKS = ["~/.cargo/bin/dogwood", "~/.local/share/mise/shims/dogwood"];
 var GATE_PRINCIPAL = 'Gate::Agent::"gate"';
 var STATUS_CMD_MAX = 100;
+var FAIL_TAIL_LINES = 20;
+var FAIL_TAIL_CHARS = 2000;
 var FAIL_DETAIL_MAX = 12000;
 var UNMATCHED_SHOWN = 5;
 var MAX_TIMEOUT_MS = 600000;
@@ -2547,6 +2549,20 @@ function summarizeCmds(cmds) {
       parts.push(c);
   }
   return parts.join(" ; ");
+}
+function tailOutput(lang, out) {
+  let lines = out.trimEnd().split(/\r?\n/);
+  const head = [];
+  if (lines.length > FAIL_TAIL_LINES) {
+    head.push(tr(lang)("gate.headOmitted", { n: lines.length - FAIL_TAIL_LINES }));
+    lines = lines.slice(-FAIL_TAIL_LINES);
+  }
+  let tail = lines.join(`
+`);
+  if (tail.length > FAIL_TAIL_CHARS)
+    tail = `…${tail.slice(-FAIL_TAIL_CHARS)}`;
+  return [...head, tail].join(`
+`);
 }
 function failureDetails(lang, failures) {
   if (failures.length === 0)
@@ -3033,17 +3049,24 @@ ${this.t("gate.sharedResult", { logpath: r.outcome.logpath })}
     }
     this.ranThisRun.add(Gate.deferKey({ root: scope.root, cwd, cmd }));
     await this.undeferCmd(scope.root, cwd, cmd);
-    const { ok, timedOut, logpath } = ran;
+    const { out, ok, timedOut, logpath } = ran;
     this.executedLabels.push(name || oneLine2(cmd));
     this.note(ok ? "ok" : "fail", label, cmd, `(${((await this.io.now() - started) / 1000).toFixed(1)}s)`);
     if (ok) {
       chunk.lines.length = 0;
       return [chunk, ok];
     }
-    if (timedOut)
-      chunk.lines.push(this.t("gate.timeout", { seconds: timeout }));
+    const detail = [chunk.lines[0]];
+    if (out.trim())
+      detail.push(tailOutput(this.io.lang, out));
+    if (timedOut) {
+      const msg = this.t("gate.timeout", { seconds: timeout });
+      chunk.lines.push(msg);
+      detail.push(msg);
+    }
     chunk.lines.push(`[gate] log: ${logpath}`);
-    chunk.detail = chunk.lines.join(`
+    detail.push(`[gate] log: ${logpath}`);
+    chunk.detail = detail.join(`
 `);
     return [chunk, ok];
   }
@@ -3432,12 +3455,12 @@ ${details}` : "");
     }
     await this.applyRulesResult(order, rawByKey, res);
     if (failed) {
-      this.writeErr(`${[...this.status, ...logs].join(`
-`)}
+      const context = this.withDetails([this.t("gate.rulesFailed"), ...this.status, ...logs].join(`
+`));
+      this.writeErr(`${context}
 `);
-      this.writeErr(`${this.t("gate.rulesFailed")}
-`);
-      return 2;
+      this.print({ hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: context } });
+      return 0;
     }
     if (summary.length > 0 || this.status.length > 0) {
       const body = this.statusBlock(summary.map((s) => `✓ ${s}`).join(`
