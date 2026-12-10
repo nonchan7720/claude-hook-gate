@@ -37,7 +37,7 @@ bashEdit:
 
 stopReview:
   header: "[stop-review] Before you stop, review the work of this turn yourself (round {{round}}/{{max}})."
-  effort: "0. First invoke the skill \`feedback-gate:effort-{{effort}}\` with the Skill tool to switch the effort of the rest of this turn to {{effort}} (where the skill is not available, skip this and think as carefully as you can)."
+  effort: "0. First invoke the skill \`feedback-gate:effort-{{effort}}\` with the Skill tool to switch the effort of the rest of this turn to {{effort}} (where the skill is not available, skip this step)."
   steps: |-
     1. Re-read the diff of the changed files below and the code around it (look at the real files with git diff or Read, not from memory).
     2. Check: does it do everything the user asked / are there logic errors, missed edge cases or missing error handling / are callers, tests and docs updated / is any debug code or change nobody asked for left in / did you actually run what can be run.

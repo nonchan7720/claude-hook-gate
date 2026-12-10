@@ -78,6 +78,8 @@ describe('stop-review', () => {
     expect(reason).toContain('[stop-review]')
     expect(reason).toContain('1/1')
     expect(reason).toContain('feedback-gate:effort-high')
+    // スキルが使えないときに強調語で補わない（effort はスキルの frontmatter だけで変える）。
+    expect(reason).not.toContain('丁寧に考える')
     expect(reason).toContain('- src/a.ts')
     expect(reason).toContain('- README.md')
     expect(reason.endsWith('gate.yaml の stop_review.prompt）:\nマイグレーションも確認')).toBe(true)

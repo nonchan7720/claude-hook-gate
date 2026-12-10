@@ -92,6 +92,8 @@ func TestStopReview(t *testing.T) {
 			assert.Contains(t, reason, "[stop-review]")
 			assert.Contains(t, reason, "1/1")
 			assert.Contains(t, reason, "feedback-gate:effort-high")
+			// スキルが使えないときに強調語で補わない（effort はスキルの frontmatter だけで変える）。
+			assert.NotContains(t, reason, "丁寧に考える")
 			assert.Contains(t, reason, "- src/a.ts")
 			assert.Contains(t, reason, "- README.md")
 			assert.True(t, strings.HasSuffix(reason, "gate.yaml の stop_review.prompt）:\nマイグレーションも確認"))

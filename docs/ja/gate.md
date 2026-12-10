@@ -69,6 +69,8 @@ session_start:
 
 止まる直前に、変更したファイルを Claude 自身に見直させます。既定は無効です。
 
+**有効にする場面。** いまのモデルは自分の作業を自分で確かめるので、同じモデルにもう一度見直させても、増えるのはほぼコストだけです。[Unhobbling agent harnesses](https://claude.dev/blog/unhobbling-agent-harnesses/) の計測では、こうした手順でコストが 4 分の 1 ほど増え、精度は上がりませんでした。`rules` と `consistency_checks` が変更を検査している（lint・テスト・ビルド）なら、それが完了時の検査なので無効のままにします。コマンドで検査できない変更に `match` で絞って有効にし、有効・無効でコストと結果を比べてください。
+
 ```mermaid
 sequenceDiagram
     participant C as Claude
