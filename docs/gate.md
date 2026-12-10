@@ -80,7 +80,7 @@ sequenceDiagram
     Note over H: files were changed since the last review
     H-->>C: block: [stop-review] the changed files and the steps
     C->>C: invokes the effort skill (the effort switches)
-    C->>C: re-reads the diff from the real files and checks it
+    C->>C: checks the changed files against the request and the project checks
     alt something is wrong
         C->>C: fixes it
     else nothing wrong
@@ -105,10 +105,9 @@ stop_review:
     When you add a migration, check the down migration too.
 ```
 
-- **The review steps.** Claude is given three steps:
-  1. Re-read the diff of the changed files from the real files, not from memory.
-  2. Check that the request is met, the logic, tests and docs that were not updated, leftover changes, and whether it was actually run.
-  3. Fix what is found. Otherwise report briefly what was checked and stop.
+- **The review steps.** Claude is given two steps, with no checklist of its own: the model already checks its own work, so the review checks the changes against the request and the `prompt` below (write the project's criteria there).
+  1. Check the changed files against the request and the project-specific checks, and fix what does not meet them.
+  2. If nothing needs fixing, say so in one line and stop.
 - **Switching the effort.** A hook cannot change the effort itself, so the first step has Claude invoke the bundled skill [`effort-<level>`](commands-and-skills.md#feedback-gateeffort-level). It lasts for the rest of that turn. When Claude does not invoke it, or where a skill's `effort` is not honored (Codex, for example), the effort stays as it was and only the review happens.
 - **No loop.** Fixes made during a review are reviewed again at most `max_rounds` times. With the default of 1 there is one review per turn.
 - **Untrusted repositories.** `max_rounds` is capped at 5 and `prompt` at 2000 characters. `prompt` is printed under a heading that names `gate.yaml` as its source.
