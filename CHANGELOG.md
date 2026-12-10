@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.23.2](https://github.com/nonchan7720/claude-hook-gate/compare/v0.23.1...v0.23.2) (2026-12-10)
+
+
+### Bug Fixes
+
+* **stop-review:** check against the request instead of a generic checklist; trim the per-prompt rules ([#119](https://github.com/nonchan7720/claude-hook-gate/issues/119)) ([070230e](https://github.com/nonchan7720/claude-hook-gate/commit/070230e990a2730767079a191a4cfd4368ff56ff))
+
 ## [0.23.1](https://github.com/nonchan7720/claude-hook-gate/compare/v0.23.0...v0.23.1) (2026-12-10)
 
 
