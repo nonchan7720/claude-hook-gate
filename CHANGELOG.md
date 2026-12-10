@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.23.1](https://github.com/nonchan7720/claude-hook-gate/compare/v0.23.0...v0.23.1) (2026-12-10)
+
+
+### Bug Fixes
+
+* **stop-review:** drop the emphasis fallback, say when to turn it on, and turn it off here ([#117](https://github.com/nonchan7720/claude-hook-gate/issues/117)) ([f275a9e](https://github.com/nonchan7720/claude-hook-gate/commit/f275a9e2618f174fabaccf249ed4bde00e056500))
+
 ## [0.23.0](https://github.com/nonchan7720/claude-hook-gate/compare/v0.22.0...v0.23.0) (2026-12-09)
 
 
