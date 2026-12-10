@@ -39,9 +39,8 @@ stopReview:
   header: "[stop-review] Before you stop, review the work of this turn yourself (round {{round}}/{{max}})."
   effort: "0. First invoke the skill \`feedback-gate:effort-{{effort}}\` with the Skill tool to switch the effort of the rest of this turn to {{effort}} (where the skill is not available, skip this step)."
   steps: |-
-    1. Re-read the diff of the changed files below and the code around it (look at the real files with git diff or Read, not from memory).
-    2. Check: does it do everything the user asked / are there logic errors, missed edge cases or missing error handling / are callers, tests and docs updated / is any debug code or change nobody asked for left in / did you actually run what can be run.
-    3. Fix what you find. If there is nothing, report in 1-3 lines what you checked and stop (do not repeat the same review).
+    1. Check the changed files below against what the user asked for and against the project-specific checks, if any are listed below. Fix what does not meet them.
+    2. If nothing needs fixing, say so in one line and stop (do not repeat the same review).
   files: "Changed files:"
   prompt: "Project-specific checks (from stop_review.prompt in gate.yaml):"
   more: "- ... and {{count}} more"
@@ -103,7 +102,7 @@ correct:
   applyHint: "\`/correct apply\` writes the count bumps of the bump proposals to the files (enforce is proposal only)."
   context: |-
     This is the result of /correct. Present the proposals above to the user.
-    - For an enforce addition, derive a regex / glob from the body of the rule and propose a concrete entry (template: the enforce section of rules/feedback_rules.md).
+    - For an enforce addition, derive a regex / glob from the body of the rule and propose a concrete entry (template: the enforce section of the feedback skill's reference.md).
     - Always ask the user before rewriting any file (as the rules in rules/feedback_rules.md say).
     - For stale / expired, ask the user whether to keep, update or delete the rule.
     - For broken, explain why the file cannot be read (YAML syntax, regex syntax and so on) and propose a fix (rewrite Python-only regex syntax into a form JavaScript accepts).
