@@ -14,8 +14,8 @@ supported level at or below it, and `CLAUDE_CODE_EFFORT_LEVEL` takes precedence 
 Continue with what you were told to do at this effort:
 
 - If a `[stop-review]` hook message sent you here, carry out its numbered steps now:
-  re-read the changed files, check them against the request, fix what you find, and report
-  briefly.
+  check the changed files against the request and any project-specific checks it lists,
+  and fix what does not meet them.
 - Otherwise do this: $ARGUMENTS
 
 Do not invoke this skill again in the same turn.
