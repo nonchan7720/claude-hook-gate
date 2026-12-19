@@ -3352,8 +3352,8 @@ ${details}` : "");
     }
     return { summary, failed, successKeys, failKeys, consumedKeys, checkNamesByRoot, checkRefKeysByRoot };
   }
-  async loadPending() {
-    const text = await this.io.readFile(this.pending);
+  async loadPending(path = this.pending) {
+    const text = await this.io.readFile(path);
     if (text === undefined)
       return {};
     try {
@@ -3363,10 +3363,10 @@ ${details}` : "");
       return {};
     }
   }
-  async savePending(data) {
+  async savePending(data, path = this.pending) {
     if (Object.keys(data).length === 0)
-      return this.rm(this.pending);
-    await this.io.writeFile(this.pending, JSON.stringify(data));
+      return this.rm(path);
+    await this.io.writeFile(path, JSON.stringify(data));
   }
   async mergePendingChecks(checkNamesByRoot, checkRefKeysByRoot, rawByKey) {
     if (checkNamesByRoot.size === 0)
@@ -3538,6 +3538,28 @@ ${details}` : "");
     const merged = [...new Set([...changed.order, ...sortedKeys([...keys].filter((k) => !have.has(k)))])];
     await this.writeChangedFlat(this.changed, merged, rawLookup);
   }
+  async handOffToSession(handoff, keep) {
+    if (Object.keys(handoff).length === 0)
+      return;
+    const mainPending = join(this.stateDir, `gate_pending_checks.${this.sessionId}.json`);
+    const mainSidecar = join(this.stateDir, `gate_passed.${this.sessionId}.txt`);
+    const data = await this.loadPending(mainPending);
+    for (const [root, checksMap] of Object.entries(handoff)) {
+      const rootChecks = data[root] ?? {};
+      data[root] = rootChecks;
+      for (const [name, raws] of Object.entries(checksMap))
+        rootChecks[name] = [...new Set([...rootChecks[name] || [], ...raws])].sort();
+    }
+    await this.savePending(data, mainPending);
+    const keys = this.pendingRefKeys(handoff);
+    const existing = await this.loadChangedFlat(mainSidecar);
+    const rawLookup = new Map([...this.pendingRawByKey(handoff), ...existing.rawByKey]);
+    await this.writeChangedFlat(mainSidecar, [...new Set([...existing.order, ...sortedKeys(keys)])], rawLookup);
+    const kept = this.pendingRefKeys(keep);
+    const own = await this.loadChangedFlat(this.sidecar);
+    await this.writeChangedFlat(this.sidecar, own.order.filter((k) => !keys.has(k) || kept.has(k)), own.rawByKey);
+    await this.savePending(keep);
+  }
   async purgeRootsFromSidecar(droppedRoots) {
     if (droppedRoots.size === 0)
       return;
@@ -3577,6 +3599,7 @@ ${details}` : "");
     if (failedFiles.order.length === 0 && Object.keys(pending).length === 0 && deferred.length === 0)
       return 0;
     const activePending = {};
+    const handoff = {};
     const droppedRoots = new Set;
     for (const [root, checksMap] of Object.entries(pending)) {
       if (root !== this.projectDir && (await this.io.stat(root))?.kind !== "dir") {
@@ -3584,15 +3607,28 @@ ${details}` : "");
         droppedRoots.add(root);
         continue;
       }
-      activePending[root] = checksMap;
       const cfg = root === this.projectDir ? mainCfg : await this.loadRootCfg(root, mainCfg);
       const checksByName = new Map((cfg?.consistency_checks || []).map((c) => [c.name, c]));
       const prefix = root === this.projectDir ? "" : `[${relpath(root, this.projectDir)}] `;
-      const [rSummary, rFailed] = await this.runNamedChecks(checksByName, Object.keys(checksMap), logs, root, cfg, policyState, checksMap);
+      const names = [];
+      for (const name of Object.keys(checksMap)) {
+        const check = checksByName.get(name);
+        if (this.agentId && check?.disabled_subagent === true) {
+          handoff[root] = { ...handoff[root], [name]: checksMap[name] };
+          this.note("skip", `${prefix}check:${name}`, summarizeCmds(check.run || []), this.t("gate.noteSubagentHandoff"));
+          continue;
+        }
+        names.push(name);
+      }
+      if (names.length === 0)
+        continue;
+      activePending[root] = Object.fromEntries(names.map((n) => [n, checksMap[n]]));
+      const [rSummary, rFailed] = await this.runNamedChecks(checksByName, names, logs, root, cfg, policyState, checksMap);
       summary.push(...rSummary.map((s) => prefix + s));
       if (rFailed)
         failed = true;
     }
+    await this.handOffToSession(handoff, activePending);
     await this.purgeRootsFromSidecar(droppedRoots);
     const remaining = deferred.filter((e) => !this.ranThisRun.has(Gate.deferKey(e)));
     const [dSummary, dFailed] = await this.runDeferred(remaining, logs);
