@@ -4,6 +4,7 @@ package hookgate
 
 import (
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -643,6 +644,109 @@ func TestGatePhases(t *testing.T) {
 			requireExit0(t, rules(proj))
 			// 実行中の別エージェントのメモには手を付けない
 			assert.True(t, Exists(ChangedPath(proj, "sess1--agent1")))
+		})
+	})
+
+	t.Run("disabled_subagent", func(t *testing.T) {
+		setup := func(proj, sessionID, marker string, extra Dict) {
+			check := Dict{"name": "chk", "run": gList("touch " + marker)}
+			maps.Copy(check, extra)
+			WriteGateYaml(proj, Dict{
+				"rules":              gList(Dict{"match": "**/*.py", "run": gList("true"), "run_checks": gList("chk")}),
+				"consistency_checks": gList(check),
+			})
+			WriteChangedFiles(proj, sessionID, "x.py")
+		}
+		agent := GateOpts{Session: "sess1", StopHookActive: false, AgentID: "agent1"}
+
+		t.Run("a subagent does not run the check and hands the reservation to the main session", func(t *testing.T) {
+			proj := tmpProj(t)
+			marker := filepath.Join(proj, "chk.marker")
+			setup(proj, "sess1--agent1", marker, Dict{"disabled_subagent": true})
+			requireExit0(t, rules(proj, agent))
+			r := checks(proj, agent)
+			requireExit0(t, r)
+			assert.False(t, Exists(marker))
+			assert.Contains(t, r.Stdout, "disabled_subagent")
+			assert.False(t, Exists(PendingPath(proj, "sess1--agent1")))
+			assert.False(t, Exists(SidecarPath(proj, "sess1--agent1")))
+			assert.Equal(t, map[string]map[string][]string{proj: {"chk": {"x.py"}}}, ReadPending(proj, "sess1"))
+			assert.Equal(t, []string{"x.py"}, Lines(SidecarPath(proj, "sess1")))
+
+			// メインの Stop で実行され、通れば確定する。
+			main := checks(proj, GateOpts{Session: "sess1", StopHookActive: false})
+			assert.Equal(t, 2, main.ExitCode)
+			assert.True(t, Exists(marker))
+			assert.False(t, Exists(PendingPath(proj, "sess1")))
+			assert.False(t, Exists(SidecarPath(proj, "sess1")))
+		})
+
+		t.Run("the handed-off reservation merges with the main session reservation", func(t *testing.T) {
+			proj := tmpProj(t)
+			marker := filepath.Join(proj, "chk.marker")
+			setup(proj, "sess1--agent1", marker, Dict{"disabled_subagent": true})
+			WriteChangedFiles(proj, "sess1", "a.py")
+			requireExit0(t, rules(proj))
+			requireExit0(t, rules(proj, agent))
+			requireExit0(t, checks(proj, agent))
+			assert.Equal(t, map[string]map[string][]string{proj: {"chk": {"a.py", "x.py"}}}, ReadPending(proj, "sess1"))
+			assert.Equal(t, []string{"a.py", "x.py"}, Lines(SidecarPath(proj, "sess1")))
+		})
+
+		t.Run("the main session runs the check as usual", func(t *testing.T) {
+			proj := tmpProj(t)
+			marker := filepath.Join(proj, "chk.marker")
+			setup(proj, "sess1", marker, Dict{"disabled_subagent": true})
+			requireExit0(t, rules(proj))
+			assert.Equal(t, 2, checks(proj, GateOpts{Session: "sess1", StopHookActive: false}).ExitCode)
+			assert.True(t, Exists(marker))
+		})
+
+		t.Run("without the flag a subagent runs the check (default)", func(t *testing.T) {
+			proj := tmpProj(t)
+			marker := filepath.Join(proj, "chk.marker")
+			setup(proj, "sess1--agent1", marker, Dict{"disabled_subagent": false})
+			requireExit0(t, rules(proj, agent))
+			assert.Equal(t, 2, checks(proj, agent).ExitCode)
+			assert.True(t, Exists(marker))
+			assert.False(t, Exists(PendingPath(proj, "sess1")))
+		})
+
+		twoChecks := func(proj, heavy, lightRun string) {
+			WriteGateYaml(proj, Dict{
+				"rules": gList(Dict{"match": "**/*.py", "run": gList("true"), "run_checks": gList("heavy", "light")}),
+				"consistency_checks": gList(
+					Dict{"name": "heavy", "run": gList("touch " + heavy), "disabled_subagent": true},
+					Dict{"name": "light", "run": gList(lightRun)},
+				),
+			})
+			WriteChangedFiles(proj, "sess1--agent1", "x.py")
+		}
+
+		t.Run("only the flagged check is handed off; the others run in the subagent", func(t *testing.T) {
+			proj := tmpProj(t)
+			heavy := filepath.Join(proj, "heavy.marker")
+			light := filepath.Join(proj, "light.marker")
+			twoChecks(proj, heavy, "touch "+light)
+			requireExit0(t, rules(proj, agent))
+			assert.Equal(t, 2, checks(proj, agent).ExitCode)
+			assert.True(t, Exists(light))
+			assert.False(t, Exists(heavy))
+			assert.False(t, Exists(SidecarPath(proj, "sess1--agent1")))
+			assert.Equal(t, map[string]map[string][]string{proj: {"heavy": {"x.py"}}}, ReadPending(proj, "sess1"))
+			assert.Equal(t, []string{"x.py"}, Lines(SidecarPath(proj, "sess1")))
+		})
+
+		t.Run("a failing check that stays in the subagent keeps only its own reservation", func(t *testing.T) {
+			proj := tmpProj(t)
+			heavy := filepath.Join(proj, "heavy.marker")
+			twoChecks(proj, heavy, "false")
+			requireExit0(t, rules(proj, agent))
+			assert.Equal(t, 2, checks(proj, agent).ExitCode)
+			assert.False(t, Exists(heavy))
+			assert.Equal(t, map[string]map[string][]string{proj: {"light": {"x.py"}}}, ReadPending(proj, "sess1--agent1"))
+			assert.Equal(t, []string{"x.py"}, Lines(SidecarPath(proj, "sess1--agent1")))
+			assert.Equal(t, map[string]map[string][]string{proj: {"heavy": {"x.py"}}}, ReadPending(proj, "sess1"))
 		})
 	})
 

@@ -119,6 +119,11 @@
         "timeout": {
           "$ref": "#/definitions/timeoutSeconds"
         },
+        "disabled_subagent": {
+          "type": "boolean",
+          "description": "true のとき、このチェックはサブエージェントの停止時（SubagentStop）には実行しない。予約はメインのセッションへ引き渡され、メインの Stop で実行される。省略時は false（サブエージェントでも実行する）。",
+          "default": false
+        },
         "policy": {
           "$ref": "#/definitions/policySetting",
           "description": "このルール / チェックのコマンドに適用する dogwood ポリシーファイル（.dw）のパス。トップレベルの policy を上書きする。false を指定するとこのルール / チェックだけポリシー判定を行わない。"

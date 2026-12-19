@@ -103,9 +103,11 @@ func gateOrderedObject(raw []byte) ([]string, map[string]json.RawMessage, bool) 
 	return keys, vals, true
 }
 
-func (g *Gate) loadPending() *gatePending {
+func (g *Gate) loadPending() *gatePending { return g.loadPendingAt(g.Pending) }
+
+func (g *Gate) loadPendingAt(path string) *gatePending {
 	out := newGatePending()
-	text, ok := g.Io.ReadFile(g.Pending)
+	text, ok := g.Io.ReadFile(path)
 	if !ok || !json.Valid([]byte(text)) {
 		return out
 	}
@@ -128,12 +130,14 @@ func (g *Gate) loadPending() *gatePending {
 	return out
 }
 
-func (g *Gate) savePending(data *gatePending) {
+func (g *Gate) savePending(data *gatePending) { g.savePendingAt(g.Pending, data) }
+
+func (g *Gate) savePendingAt(path string, data *gatePending) {
 	if data.empty() {
-		g.rm(g.Pending)
+		g.rm(path)
 		return
 	}
-	gateCheck(g.Io.WriteFile(g.Pending, JSONStringify(data.toOMap())))
+	gateCheck(g.Io.WriteFile(path, JSONStringify(data.toOMap())))
 }
 
 var gateAttemptsRe = regexp.MustCompile(`^[+-]?\d+$`)
@@ -695,6 +699,46 @@ func (g *Gate) requeuePendingToChanged(pending *gatePending) {
 	g.writeChangedFlat(g.Changed, gateUniq(changed.order, gateSorted(missing)), rawLookup)
 }
 
+// handOffToSession はサブエージェントで実行しない（disabled_subagent）チェックの予約を、メインのセッションの PENDING / SIDECAR へ足す。
+// サブエージェント側からは、その予約と、残る予約（keep）が参照しないキーの SIDECAR の行を外す。メインの Stop の
+// checks フェーズがそれを実行し、通れば確定・失敗ならブロックする。
+func (g *Gate) handOffToSession(handoff, keep *gatePending) {
+	if handoff.empty() {
+		return
+	}
+	mainPending := Join(g.StateDir, "gate_pending_checks."+g.SessionID+".json")
+	mainSidecar := Join(g.StateDir, "gate_passed."+g.SessionID+".txt")
+	data := g.loadPendingAt(mainPending)
+	for _, root := range handoff.roots {
+		rc := handoff.checks[root]
+		rootChecks := data.root(root)
+		for _, name := range rc.names {
+			rootChecks.set(name, gateSorted(gateUniq(rootChecks.files[name], rc.files[name])))
+		}
+	}
+	g.savePendingAt(mainPending, data)
+
+	keys := g.pendingRefKeys(handoff)
+	var keyList []string
+	for k := range keys {
+		keyList = append(keyList, k)
+	}
+	existing := g.loadChangedFlat(mainSidecar)
+	rawLookup := gateMergeMaps(g.pendingRawByKey(handoff), existing.rawByKey)
+	g.writeChangedFlat(mainSidecar, gateUniq(existing.order, gateSorted(keyList)), rawLookup)
+
+	kept := g.pendingRefKeys(keep)
+	own := g.loadChangedFlat(g.Sidecar)
+	var ownKept []string
+	for _, k := range own.order {
+		if !keys[k] || kept[k] {
+			ownKept = append(ownKept, k)
+		}
+	}
+	g.writeChangedFlat(g.Sidecar, ownKept, own.rawByKey)
+	g.savePending(keep)
+}
+
 // purgeRootsFromSidecar は worktree が既に消えているルート分の予約は、SIDECAR からも静かに落とす。
 func (g *Gate) purgeRootsFromSidecar(droppedRoots map[string]bool) {
 	if len(droppedRoots) == 0 {
@@ -723,8 +767,10 @@ func gateChecksByName(cfg Dict) map[string]Dict {
 }
 
 // runPendingChecks は予約（pending）の root ごとに consistency_checks を実行する。worktree が消えているルートは落とす。
-func (g *Gate) runPendingChecks(pending *gatePending, mainCfg Dict, logs *[]string, policyState *PolicyState) (*gatePending, map[string]bool, []string, bool) {
+// サブエージェントでは disabled_subagent のチェックを実行せず、その予約を handoff として返す（handOffToSession）。
+func (g *Gate) runPendingChecks(pending *gatePending, mainCfg Dict, logs *[]string, policyState *PolicyState) (*gatePending, *gatePending, map[string]bool, []string, bool) {
 	activePending := newGatePending()
+	handoff := newGatePending()
 	droppedRoots := map[string]bool{}
 	summary := []string{}
 	failed := false
@@ -735,17 +781,30 @@ func (g *Gate) runPendingChecks(pending *gatePending, mainCfg Dict, logs *[]stri
 			droppedRoots[root] = true
 			continue
 		}
-		active := activePending.root(root)
-		for _, name := range checksMap.names {
-			active.set(name, checksMap.files[name])
-		}
 		cfg := mainCfg
 		prefix := ""
 		if root != g.ProjectDir {
 			cfg = g.loadRootCfg(root, mainCfg)
 			prefix = "[" + Relpath(root, g.ProjectDir) + "] "
 		}
-		rSummary, rFailed := g.runNamedChecks(gateChecksByName(cfg), checksMap.names, logs, root, cfg, policyState, checksMap.files)
+		checksByName := gateChecksByName(cfg)
+		var names []string
+		for _, name := range checksMap.names {
+			if check, ok := checksByName[name]; ok && g.AgentID != "" && check["disabled_subagent"] == true {
+				handoff.root(root).set(name, checksMap.files[name])
+				g.Note("skip", prefix+"check:"+name, SummarizeCmds(gateListOf(check, "run")), g.T("gate.noteSubagentHandoff"))
+				continue
+			}
+			names = append(names, name)
+		}
+		if len(names) == 0 {
+			continue
+		}
+		active := activePending.root(root)
+		for _, name := range names {
+			active.set(name, checksMap.files[name])
+		}
+		rSummary, rFailed := g.runNamedChecks(checksByName, names, logs, root, cfg, policyState, checksMap.files)
 		for _, s := range rSummary {
 			summary = append(summary, prefix+s)
 		}
@@ -753,7 +812,7 @@ func (g *Gate) runPendingChecks(pending *gatePending, mainCfg Dict, logs *[]stri
 			failed = true
 		}
 	}
-	return activePending, droppedRoots, summary, failed
+	return activePending, handoff, droppedRoots, summary, failed
 }
 
 func gateCheckMarks(summary []string, mark string) string {
@@ -884,12 +943,13 @@ func (g *Gate) runChecksPhase() int {
 	if len(failedFiles.order) == 0 && pending.empty() && len(deferred) == 0 {
 		return 0
 	}
-	activePending, droppedRoots, pSummary, pFailed := g.runPendingChecks(pending, mainCfg, &logs, policyState)
+	activePending, handoff, droppedRoots, pSummary, pFailed := g.runPendingChecks(pending, mainCfg, &logs, policyState)
 	summary = append(summary, pSummary...)
 	if pFailed {
 		failed = true
 	}
 
+	g.handOffToSession(handoff, activePending)
 	g.purgeRootsFromSidecar(droppedRoots)
 
 	// 予約チェックが実行した（または共有で結果を受け取った）コマンドは、ポリシーの有無にかかわらず、控えに同じものが

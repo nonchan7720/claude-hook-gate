@@ -109,6 +109,10 @@ package hookgate
 //              名前一覧。実際に実行されるのは checks フェーズで、マッチしたルールが参照した名前だけが動く。
 // consistency_checks: name/dir/run を持つ名前付きチェック定義集（match は持たない）。checks フェーズでしか
 //              実行されない。
+// disabled_subagent: consistency_checks[] の要素に true を書くと、そのチェックはサブエージェントの checks フェーズ
+//              （SubagentStop）では実行しない。予約はメインのセッションの状態ファイル（PENDING / SIDECAR）へ引き渡し、
+//              メインの Stop で実行する（サブエージェントの変更が確認されないまま終わらないように）。既定は false
+//              （従来どおりサブエージェントでも実行する）。
 //
 // Go 版の注記: TS 版は Promise だが、こちらはすべて同期。parallel ブロックだけは goroutine で並行実行する。そのため
 // 並行して触れる状態（status / failures / 帯の一覧）は mutex で守る。TS 版の「例外」は panic で表し、RunGate が

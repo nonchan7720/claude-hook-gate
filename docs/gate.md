@@ -37,6 +37,17 @@ Commands get the files concerned in the environment variable `CLAUDE_GATE_FILES`
 - **On stop.** The failed commands are returned as the reason and Claude fixes them. After 5 blocks in a row it gives up.
 - **What the feedback carries.** For each failed command: a `[gate] fail: ...` line, the end of its output (the last 20 lines, at most 2,000 characters) and the log path (`.claude/.gate-status/logs/...`) with the full output. Commands that passed get one `[gate] ok: ...` line and no output, to keep the conversation small.
 
+## Subagents
+
+Subagents run the checks phase too, when they stop (SubagentStop). Put `disabled_subagent: true` on a check in `consistency_checks` to skip it there: what the subagent's changes reserved for it is handed to the main session, and the check runs when the main session stops. Use it for heavy whole-project checks (the full test suite, the build) that should run once at the end rather than once per subagent. Without it, subagents run every check as before.
+
+```yaml
+consistency_checks:
+  - name: test
+    run: ["go test ./..."]
+    disabled_subagent: true   # run at the stop of the main session only
+```
+
 ## Success report
 
 When at least one command ran on stop and all of them passed, the stop is blocked once with a summary:

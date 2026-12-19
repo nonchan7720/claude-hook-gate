@@ -536,6 +536,109 @@ describe('agent id state files', () => {
     }))
 })
 
+describe('disabled_subagent', () => {
+  const setup = (proj: string, sessionId: string, marker: string, extra: Record<string, unknown> = {}) => {
+    writeGateYaml(proj, {
+      rules: [{ match: '**/*.py', run: ['true'], run_checks: ['chk'] }],
+      consistency_checks: [{ name: 'chk', run: [`touch ${marker}`], ...extra }],
+    })
+    writeChangedFiles(proj, sessionId, 'x.py')
+  }
+
+  test('a subagent does not run the check and hands the reservation to the main session', () =>
+    withTmp(async (proj) => {
+      const marker = path.join(proj, 'chk.marker')
+      setup(proj, 'sess1--agent1', marker, { disabled_subagent: true })
+      ok(await rules(proj, 'sess1', { agentId: 'agent1' }))
+      const r = await checks(proj, 'sess1', { stopHookActive: false, agentId: 'agent1' })
+      ok(r)
+      expect(exists(marker)).toBe(false)
+      expect(r.stdout).toContain('disabled_subagent')
+      expect(exists(pendingPath(proj, 'sess1--agent1'))).toBe(false)
+      expect(exists(sidecarPath(proj, 'sess1--agent1'))).toBe(false)
+      expect(readPending(proj, 'sess1')).toEqual({ [proj]: { chk: ['x.py'] } })
+      expect(lines(sidecarPath(proj, 'sess1'))).toEqual(['x.py'])
+
+      // メインの Stop で実行され、通れば確定する。
+      const main = await checks(proj, 'sess1', { stopHookActive: false })
+      expect(main.exitCode).toBe(2)
+      expect(exists(marker)).toBe(true)
+      expect(exists(pendingPath(proj, 'sess1'))).toBe(false)
+      expect(exists(sidecarPath(proj, 'sess1'))).toBe(false)
+    }))
+
+  test('the handed-off reservation merges with the main session reservation', () =>
+    withTmp(async (proj) => {
+      const marker = path.join(proj, 'chk.marker')
+      setup(proj, 'sess1--agent1', marker, { disabled_subagent: true })
+      writeChangedFiles(proj, 'sess1', 'a.py')
+      ok(await rules(proj))
+      ok(await rules(proj, 'sess1', { agentId: 'agent1' }))
+      ok(await checks(proj, 'sess1', { stopHookActive: false, agentId: 'agent1' }))
+      expect(readPending(proj, 'sess1')).toEqual({ [proj]: { chk: ['a.py', 'x.py'] } })
+      expect(lines(sidecarPath(proj, 'sess1'))).toEqual(['a.py', 'x.py'])
+    }))
+
+  test('the main session runs the check as usual', () =>
+    withTmp(async (proj) => {
+      const marker = path.join(proj, 'chk.marker')
+      setup(proj, 'sess1', marker, { disabled_subagent: true })
+      ok(await rules(proj))
+      expect((await checks(proj, 'sess1', { stopHookActive: false })).exitCode).toBe(2)
+      expect(exists(marker)).toBe(true)
+    }))
+
+  test('without the flag a subagent runs the check (default)', () =>
+    withTmp(async (proj) => {
+      const marker = path.join(proj, 'chk.marker')
+      setup(proj, 'sess1--agent1', marker, { disabled_subagent: false })
+      ok(await rules(proj, 'sess1', { agentId: 'agent1' }))
+      expect((await checks(proj, 'sess1', { stopHookActive: false, agentId: 'agent1' })).exitCode).toBe(2)
+      expect(exists(marker)).toBe(true)
+      expect(exists(pendingPath(proj, 'sess1'))).toBe(false)
+    }))
+
+  test('only the flagged check is handed off; the others run in the subagent', () =>
+    withTmp(async (proj) => {
+      const heavy = path.join(proj, 'heavy.marker')
+      const light = path.join(proj, 'light.marker')
+      writeGateYaml(proj, {
+        rules: [{ match: '**/*.py', run: ['true'], run_checks: ['heavy', 'light'] }],
+        consistency_checks: [
+          { name: 'heavy', run: [`touch ${heavy}`], disabled_subagent: true },
+          { name: 'light', run: [`touch ${light}`] },
+        ],
+      })
+      writeChangedFiles(proj, 'sess1--agent1', 'x.py')
+      ok(await rules(proj, 'sess1', { agentId: 'agent1' }))
+      expect((await checks(proj, 'sess1', { stopHookActive: false, agentId: 'agent1' })).exitCode).toBe(2)
+      expect(exists(light)).toBe(true)
+      expect(exists(heavy)).toBe(false)
+      expect(exists(sidecarPath(proj, 'sess1--agent1'))).toBe(false)
+      expect(readPending(proj, 'sess1')).toEqual({ [proj]: { heavy: ['x.py'] } })
+      expect(lines(sidecarPath(proj, 'sess1'))).toEqual(['x.py'])
+    }))
+
+  test('a failing check that stays in the subagent keeps only its own reservation', () =>
+    withTmp(async (proj) => {
+      const heavy = path.join(proj, 'heavy.marker')
+      writeGateYaml(proj, {
+        rules: [{ match: '**/*.py', run: ['true'], run_checks: ['heavy', 'light'] }],
+        consistency_checks: [
+          { name: 'heavy', run: [`touch ${heavy}`], disabled_subagent: true },
+          { name: 'light', run: ['false'] },
+        ],
+      })
+      writeChangedFiles(proj, 'sess1--agent1', 'x.py')
+      ok(await rules(proj, 'sess1', { agentId: 'agent1' }))
+      expect((await checks(proj, 'sess1', { stopHookActive: false, agentId: 'agent1' })).exitCode).toBe(2)
+      expect(exists(heavy)).toBe(false)
+      expect(readPending(proj, 'sess1--agent1')).toEqual({ [proj]: { light: ['x.py'] } })
+      expect(lines(sidecarPath(proj, 'sess1--agent1'))).toEqual(['x.py'])
+      expect(readPending(proj, 'sess1')).toEqual({ [proj]: { heavy: ['x.py'] } })
+    }))
+})
+
 describe('gate without gate.yaml', () => {
   test('is a no-op', () =>
     withTmp(async (proj) => {

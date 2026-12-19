@@ -195,6 +195,9 @@ func hlOptionPairs(d Dict) []HookListPair {
 	} else if Truthy(d["policy"]) {
 		out = append(out, HookListPair{"policy", Str(d["policy"])})
 	}
+	if d["disabled_subagent"] == true {
+		out = append(out, HookListPair{"disabled_subagent", "true"})
+	}
 	return out
 }
 

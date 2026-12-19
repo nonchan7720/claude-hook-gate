@@ -36,6 +36,7 @@ Unknown keys are invalid everywhere (`additionalProperties: false`).
 | `run` | list of run items, **required** | As in a rule. |
 | `dir` | string | As in a rule. |
 | `timeout` | integer seconds | As in a rule. |
+| `disabled_subagent` | boolean, default `false` | `true`: not run when a subagent stops (SubagentStop). The reservation is handed to the main session and the check runs when the main session stops. For whole-project checks that should run once at the end, not once per subagent. |
 | `policy`, `policy_schema` | | Override for this check only. |
 
 ## session_start command
