@@ -141,6 +141,7 @@ gate:
   checkNoCwd: "=== [gate] (check:{{name}}) cwd does not exist: {{cwd}}. Skipping this check. ==="
   skipNoCwd: "[skip: no cwd]"
   noteNoCwd: "(cwd does not exist)"
+  noteSubagentHandoff: "(disabled_subagent: runs at the stop of the main session)"
   worktreeNotFound: "=== [gate] worktree not found: {{root}}. Excluding it. ==="
   rulesFailed: "[gate] A check failed after this edit (the end of its output is below). While a change is still in progress this can be expected. The failed checks run again before you stop, and the stop is blocked while they still fail."
   rulesPassed: "[gate] rules phase passed:\n{{body}}"

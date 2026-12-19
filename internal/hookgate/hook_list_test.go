@@ -62,6 +62,7 @@ func TestHookListGateModel(t *testing.T) {
 				Dict{"name": "build", "run": []any{"make"}},
 				Dict{"name": "orphan", "dir": "pkg", "run": []any{"x"}},
 				Dict{"name": "strref", "run": []any{"y"}},
+				Dict{"name": "heavy", "run": []any{"z"}, "disabled_subagent": true},
 			},
 			"session_start": []any{
 				"echo hi",
@@ -89,6 +90,7 @@ func TestHookListGateModel(t *testing.T) {
 			{Name: "build", Referenced: true, Options: []HookListPair{}, Run: []HookListRunNode{{Cmd: "make", Notes: []string{}}}},
 			{Name: "orphan", Referenced: false, Options: []HookListPair{{"dir", "pkg"}}, Run: []HookListRunNode{{Cmd: "x", Notes: []string{}}}},
 			{Name: "strref", Referenced: false, Options: []HookListPair{}, Run: []HookListRunNode{{Cmd: "y", Notes: []string{}}}},
+			{Name: "heavy", Referenced: false, Options: []HookListPair{{"disabled_subagent", "true"}}, Run: []HookListRunNode{{Cmd: "z", Notes: []string{}}}},
 		}, g.Checks)
 		// session_start は gate と同じ parseSessionStartItem で読む（既定の名前・timeout も gate と同じ）。
 		assert.Equal(t, []HookListRunNode{

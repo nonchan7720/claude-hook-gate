@@ -141,6 +141,7 @@ gate:
   checkNoCwd: "=== [gate] (check:{{name}}) cwd が存在しません: {{cwd}}。このチェックをスキップします。 ==="
   skipNoCwd: "[skip: cwd無し]"
   noteNoCwd: "(cwd が存在しません)"
+  noteSubagentHandoff: "(disabled_subagent: メインのセッションの Stop で実行します)"
   worktreeNotFound: "=== [gate] worktree が見つかりません: {{root}}。対象から外します。 ==="
   rulesFailed: "[gate] この編集のあとのチェックが失敗しました（出力の末尾は下にあります）。変更の途中なら想定どおりのこともあります。失敗したチェックは止まる前にもう一度実行し、まだ失敗していれば停止はブロックされます。"
   rulesPassed: "[gate] rules フェーズ成功:\\n{{body}}"

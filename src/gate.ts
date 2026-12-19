@@ -107,6 +107,10 @@
 //              名前一覧。実際に実行されるのは checks フェーズで、マッチしたルールが参照した名前だけが動く。
 // consistency_checks: name/dir/run を持つ名前付きチェック定義集（match は持たない）。checks フェーズでしか
 //              実行されない。
+// disabled_subagent: consistency_checks[] の要素に true を書くと、そのチェックはサブエージェントの checks フェーズ
+//              （SubagentStop）では実行しない。予約はメインのセッションの状態ファイル（PENDING / SIDECAR）へ引き渡し、
+//              メインの Stop で実行する（サブエージェントの変更が確認されないまま終わらないように）。既定は false
+//              （従来どおりサブエージェントでも実行する）。
 import { findConfigPath, findGateYaml } from './config-dir.ts'
 import { matchPatterns, type PatternPair } from './glob.ts'
 import { type Lang, type Translate, tr } from './i18n.ts'
@@ -159,7 +163,7 @@ export type GateRule = Setting & {
   run_checks?: string[]
   timeout?: number
 }
-export type GateCheck = Setting & { name: string; dir?: string; run?: RunItem[]; timeout?: number }
+export type GateCheck = Setting & { name: string; dir?: string; run?: RunItem[]; timeout?: number; disabled_subagent?: boolean }
 export type GateConfig = Setting & {
   report_success?: boolean
   max_parallel?: number | false
@@ -1278,8 +1282,8 @@ export class Gate {
     return { summary, failed, successKeys, failKeys, consumedKeys, checkNamesByRoot, checkRefKeysByRoot }
   }
 
-  private async loadPending(): Promise<Pending> {
-    const text = await this.io.readFile(this.pending)
+  private async loadPending(path = this.pending): Promise<Pending> {
+    const text = await this.io.readFile(path)
     if (text === undefined) return {}
     try {
       const v: unknown = JSON.parse(text)
@@ -1289,9 +1293,9 @@ export class Gate {
     }
   }
 
-  private async savePending(data: Pending): Promise<void> {
-    if (Object.keys(data).length === 0) return this.rm(this.pending)
-    await this.io.writeFile(this.pending, JSON.stringify(data))
+  private async savePending(data: Pending, path = this.pending): Promise<void> {
+    if (Object.keys(data).length === 0) return this.rm(path)
+    await this.io.writeFile(path, JSON.stringify(data))
   }
 
   /** rules フェーズで新たに参照された consistency_checks の予約を、ルートごとに既存の予約とユニオンして永続化する。 */
@@ -1505,6 +1509,38 @@ export class Gate {
     await this.writeChangedFlat(this.changed, merged, rawLookup)
   }
 
+  /**
+   * サブエージェントで実行しない（disabled_subagent）チェックの予約を、メインのセッションの PENDING / SIDECAR へ足す。
+   * サブエージェント側からは、その予約と、残る予約（keep）が参照しないキーの SIDECAR の行を外す。メインの Stop の
+   * checks フェーズがそれを実行し、通れば確定・失敗ならブロックする。
+   */
+  private async handOffToSession(handoff: Pending, keep: Pending): Promise<void> {
+    if (Object.keys(handoff).length === 0) return
+    const mainPending = join(this.stateDir, `gate_pending_checks.${this.sessionId}.json`)
+    const mainSidecar = join(this.stateDir, `gate_passed.${this.sessionId}.txt`)
+    const data = await this.loadPending(mainPending)
+    for (const [root, checksMap] of Object.entries(handoff)) {
+      const rootChecks = data[root] ?? {}
+      data[root] = rootChecks
+      for (const [name, raws] of Object.entries(checksMap)) rootChecks[name] = [...new Set([...(rootChecks[name] || []), ...raws])].sort()
+    }
+    await this.savePending(data, mainPending)
+
+    const keys = this.pendingRefKeys(handoff)
+    const existing = await this.loadChangedFlat(mainSidecar)
+    const rawLookup = new Map([...this.pendingRawByKey(handoff), ...existing.rawByKey])
+    await this.writeChangedFlat(mainSidecar, [...new Set([...existing.order, ...sortedKeys(keys)])], rawLookup)
+
+    const kept = this.pendingRefKeys(keep)
+    const own = await this.loadChangedFlat(this.sidecar)
+    await this.writeChangedFlat(
+      this.sidecar,
+      own.order.filter((k) => !keys.has(k) || kept.has(k)),
+      own.rawByKey,
+    )
+    await this.savePending(keep)
+  }
+
   /** worktree が既に消えているルート分の予約は、SIDECAR からも静かに落とす。 */
   private async purgeRootsFromSidecar(droppedRoots: Set<string>): Promise<void> {
     if (droppedRoots.size === 0) return
@@ -1555,6 +1591,8 @@ export class Gate {
     const deferred = await this.takeDeferred()
     if (failedFiles.order.length === 0 && Object.keys(pending).length === 0 && deferred.length === 0) return 0
     const activePending: Pending = {}
+    // disabled_subagent のチェックの予約（サブエージェントでだけ使う）。メインのセッションへ引き渡す。
+    const handoff: Pending = {}
     const droppedRoots = new Set<string>()
     for (const [root, checksMap] of Object.entries(pending)) {
       if (root !== this.projectDir && (await this.io.stat(root))?.kind !== 'dir') {
@@ -1562,15 +1600,27 @@ export class Gate {
         droppedRoots.add(root)
         continue
       }
-      activePending[root] = checksMap
       const cfg = root === this.projectDir ? mainCfg : await this.loadRootCfg(root, mainCfg)
       const checksByName = new Map(((cfg?.consistency_checks || []) as GateCheck[]).map((c) => [c.name, c]))
       const prefix = root === this.projectDir ? '' : `[${relpath(root, this.projectDir)}] `
-      const [rSummary, rFailed] = await this.runNamedChecks(checksByName, Object.keys(checksMap), logs, root, cfg, policyState, checksMap)
+      const names: string[] = []
+      for (const name of Object.keys(checksMap)) {
+        const check = checksByName.get(name)
+        if (this.agentId && check?.disabled_subagent === true) {
+          handoff[root] = { ...handoff[root], [name]: checksMap[name] as string[] }
+          this.note('skip', `${prefix}check:${name}`, summarizeCmds(check.run || []), this.t('gate.noteSubagentHandoff'))
+          continue
+        }
+        names.push(name)
+      }
+      if (names.length === 0) continue
+      activePending[root] = Object.fromEntries(names.map((n) => [n, checksMap[n] as string[]]))
+      const [rSummary, rFailed] = await this.runNamedChecks(checksByName, names, logs, root, cfg, policyState, checksMap)
       summary.push(...rSummary.map((s) => prefix + s))
       if (rFailed) failed = true
     }
 
+    await this.handOffToSession(handoff, activePending)
     await this.purgeRootsFromSidecar(droppedRoots)
 
     // 予約チェックが実行した（または共有で結果を受け取った）コマンドは、ポリシーの有無にかかわらず、控えに同じものが
