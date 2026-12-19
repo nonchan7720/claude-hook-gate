@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.24.0](https://github.com/nonchan7720/claude-hook-gate/compare/v0.23.1...v0.24.0) (2026-12-19)
+
+
+### Features
+
+* **gate:** add disabled_subagent to consistency_checks ([#122](https://github.com/nonchan7720/claude-hook-gate/issues/122)) ([445687d](https://github.com/nonchan7720/claude-hook-gate/commit/445687d552a59d72d114c874fe0a640f4b6ef1e8))
+
+
+### Bug Fixes
+
+* **stop-review:** check against the request instead of a generic checklist; trim the per-prompt rules ([#119](https://github.com/nonchan7720/claude-hook-gate/issues/119)) ([070230e](https://github.com/nonchan7720/claude-hook-gate/commit/070230e990a2730767079a191a4cfd4368ff56ff))
+
 ## [0.23.1](https://github.com/nonchan7720/claude-hook-gate/compare/v0.23.0...v0.23.1) (2026-12-10)
 
 
