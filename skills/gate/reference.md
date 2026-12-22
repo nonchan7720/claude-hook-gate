@@ -15,6 +15,17 @@ Unknown keys are invalid everywhere (`additionalProperties: false`).
 | `policy` | path or `false` | dogwood policy (`.dw`) applied to every command before it runs. Omitted → the bundled default (same `name` at most once per 2 minutes; paused after 3 failures within 10 minutes). `false` → run every time. Relative to the project / worktree root; `~` and absolute paths allowed. Needs the optional `dogwood` binary; without it the default policy runs every time and a custom policy defers the commands. |
 | `policy_schema` | path | Cedar schema for `policy`. Default: the bundled `scripts/dogwood/gate.cedarschema`. |
 | `max_parallel` | integer >= 1 or `false`, default `2` | How many gate commands may run at the same time across all agents and worktrees of the project (one slot per running command; receiving a shared result needs none). Applies inside `parallel` blocks and to `share: false` commands too. `false` removes the cap. Keeps many subagents from running whole-project tests all at once and slowing each other down. |
+| `max_timeout` | seconds, default `600`, at most `3600` | Ceiling on the `timeout` of every command (rules, consistency checks, `session_start`). A larger value is cut to 3600; `0`, negative or non-numeric means the default. Read from the project root's gate.yaml. Raising it alone changes nothing: a command runs longer than 600 s only when its own `timeout` is longer too. |
+
+```yaml
+max_timeout: 1800
+rules:
+  - match: "**/*.py"
+    run:
+      - { cmd: "pytest", timeout: 1500 }   # without timeout: still 300
+```
+
+When the hooks run as the binary (`hooks/hooks.json`), the whole hook (waiting for slots plus all commands) is cut off after 3600 s. Codex's hook `timeout` is still 600 s.
 
 ## rule
 
@@ -50,7 +61,7 @@ is read. The output is added after the reset step.
 | --- | --- | --- |
 | `cmd` | string, **required** | Run with `sh -c` in the project root. Stdout of a command that exits 0 is injected, labelled `[gate] session_start: <name>`, in declaration order; all output together is capped at 8 KiB (a truncation note is appended). Output is plain text, or a SessionStart hook JSON object of which only `hookSpecificOutput.additionalContext` is taken (no usable one: nothing injected; a top-level `systemMessage` is shown to the user). |
 | `name` | string | Label and log file name. Default: derived from `cmd`. |
-| `timeout` | integer seconds | Default 10 (not 300); a value above 600 is capped to 600 (the SessionStart hook waits at most 600 s for the whole phase). On expiry the process group is killed. |
+| `timeout` | integer seconds | Default 10 (not 300); capped to `max_timeout` (default 600). On expiry the process group is killed. |
 | `on` | string or list | Only for these SessionStart sources (`startup`, `resume`, `clear`, `compact`). Default: all. Unknown values never match. |
 | `background` | boolean, default `false` | Start the command detached and do not wait; its output goes to the log only and is not injected. |
 
@@ -66,7 +77,7 @@ string or a mapping:
 | --- | --- | --- |
 | `cmd` | string, **required** | Run with `sh -c`. |
 | `name` | string | Label in the band, the status line and the log file name. Also the serialization unit between agents: two commands with the same `name` never run at the same time (without `name`, `cmd` is the unit). |
-| `timeout` | integer seconds | Overrides the rule / check timeout. Precedence: command > rule / check > 300. On expiry the process group is killed and the command fails. |
+| `timeout` | integer seconds | Overrides the rule / check timeout. Precedence: command > rule / check > 300; the result is capped to `max_timeout` (default 600). On expiry the process group is killed and the command fails. |
 | `share` | boolean, default `true` | When another agent is already running the same command (same root, cwd, `cmd`, environment) on a superset of this agent's files, wait for it and reuse its result instead of starting again; otherwise wait for a run with the same `name` to finish before starting; the file lists of the agents waiting for it are batched into that next run (one run on the union of their files, received by all of them). `false`: always start at once, never serialize (the `max_parallel` cap still applies). |
 | `files` | boolean, default `true` | `false` declares that the command does not use `CLAUDE_GATE_FILES`, so sharing ignores the file list (whole-project commands). The variable is still passed. `share: false` wins over `files: false`. |
 

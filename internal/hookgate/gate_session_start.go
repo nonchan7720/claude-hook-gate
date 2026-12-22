@@ -18,8 +18,6 @@ const (
 	SessionStartTimeout = 10
 	// SessionStartMaxChars は additionalContext に入れる出力の合計の上限（文字）。
 	SessionStartMaxChars = 8192
-	// SessionStartMaxTimeout は timeout: の上限（秒。hooks.json の SessionStart の timeout と同じ）。
-	SessionStartMaxTimeout = 600
 )
 
 type sessionStartItem struct {
@@ -32,7 +30,8 @@ type sessionStartItem struct {
 }
 
 // parseSessionStartItem は session_start の 1 要素（文字列 or マッピング）を正規化する。cmd が無いものは ok=false。
-func parseSessionStartItem(raw any) (sessionStartItem, bool) {
+// timeout は maxTimeout（秒。gate.yaml の max_timeout）で切り詰める。
+func parseSessionStartItem(raw any, maxTimeout float64) (sessionStartItem, bool) {
 	d, isDict := AsDict(raw)
 	if !isDict {
 		d = Dict{"cmd": raw}
@@ -46,8 +45,9 @@ func parseSessionStartItem(raw any) (sessionStartItem, bool) {
 		item.name = gateTruthyStr(d["name"])
 	}
 	if t, ok := numberOf(d["timeout"]); ok && t > 0 && !math.IsInf(t, 0) {
-		item.timeout = math.Min(t, SessionStartMaxTimeout)
+		item.timeout = t
 	}
+	item.timeout = math.Min(item.timeout, maxTimeout)
 	// gate.yaml は YAML 1.1 で読むので、引用しないキー on は真偽値 true になる（読んだ辞書ではキー "true"）。どちらの書き方でも効くようにする。
 	rawOn := d["on"]
 	if rawOn == nil {
@@ -113,7 +113,7 @@ func (g *Gate) sessionStartForeground(item sessionStartItem, env GateEnv) sessio
 	logpath := g.newLogPath(item.name, item.cmd)
 	header := fmt.Sprintf("$ %s  (cwd: %s)\n", item.cmd, g.ProjectDir)
 	_ = g.Io.WriteFile(logpath, header)
-	timeoutMs := max(gateTimeoutMs(item.timeout), 1)
+	timeoutMs := max(g.timeoutMsOf(item.timeout), 1)
 	started := g.Io.Now()
 	code := 1
 	r := RunWithSlot(g.Io, g.slotLimit(), timeoutMs, func(pidFiles []string) SharedOutcome {
@@ -189,7 +189,7 @@ func SessionStartGate(io Io, payload Dict) ScriptResult {
 	source := JqStr(payload["source"])
 	var items []sessionStartItem
 	for _, r := range raw {
-		if it, ok := parseSessionStartItem(r); ok && it.matches(source) {
+		if it, ok := parseSessionStartItem(r, g.maxTimeout); ok && it.matches(source) {
 			items = append(items, it)
 		}
 	}

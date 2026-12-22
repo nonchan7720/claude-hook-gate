@@ -9,16 +9,15 @@ import { type Io, ok, type ScriptResult } from './io.ts'
 import { type Dict, isDict, jqStr, truthy } from './pyutil.ts'
 import { holdsSlot, runWithSlot } from './shared-run.ts'
 import { shellQuote } from './shell.ts'
+import { DEFAULT_MAX_TIMEOUT } from './timeouts.ts'
 
 export const SESSION_START_TIMEOUT = 10 // 秒。session_start の既定のタイムアウト（起動を遅らせないため短い）
 export const SESSION_START_MAX_CHARS = 8192 // additionalContext に入れる出力の合計の上限（文字）
-export const SESSION_START_MAX_TIMEOUT = 600 // 秒。timeout: の上限（hooks.json の SessionStart の timeout と同じ）
-const MAX_TIMEOUT_MS = SESSION_START_MAX_TIMEOUT * 1000
 
 type Item = { cmd: string; name: string; timeout: number; on: string[] | undefined; background: boolean }
 
-/** session_start の 1 要素（文字列 or マッピング）を正規化する。cmd が無いものは undefined。 */
-export function parseItem(raw: unknown): Item | undefined {
+/** session_start の 1 要素（文字列 or マッピング）を正規化する。cmd が無いものは undefined。timeout は maxTimeout（秒。gate.yaml の max_timeout）で切り詰める。 */
+export function parseItem(raw: unknown, maxTimeout: number = DEFAULT_MAX_TIMEOUT): Item | undefined {
   const d: Dict = isDict(raw) ? raw : { cmd: raw }
   if (typeof d.cmd !== 'string' || d.cmd.trim() === '') return undefined
   const t = Number(d.timeout)
@@ -28,7 +27,7 @@ export function parseItem(raw: unknown): Item | undefined {
   return {
     cmd: d.cmd,
     name: truthy(d.name) ? String(d.name) : slug(d.cmd),
-    timeout: truthy(d.timeout) && Number.isFinite(t) && t > 0 ? Math.min(t, SESSION_START_MAX_TIMEOUT) : SESSION_START_TIMEOUT,
+    timeout: Math.min(truthy(d.timeout) && Number.isFinite(t) && t > 0 ? t : SESSION_START_TIMEOUT, maxTimeout),
     on,
     background: d.background === true,
   }
@@ -62,7 +61,7 @@ async function runForeground(gate: Gate, item: Item, env: Record<string, string>
   const logpath = await gate.newLogPath(item.name, item.cmd)
   const header = `$ ${item.cmd}  (cwd: ${gate.projectDir})\n`
   await io.writeFile(logpath, header).catch(() => undefined)
-  const timeoutMs = Math.min(Math.round(item.timeout * 1000), MAX_TIMEOUT_MS)
+  const timeoutMs = gate.timeoutMsOf(item.timeout)
   const started = await io.now()
   let code = 1
   const r = await runWithSlot(io, gate.slotLimit, timeoutMs, async (pidFiles) => {
@@ -116,7 +115,7 @@ export async function sessionStartGate(io: Io, payload: Dict): Promise<ScriptRes
   const cfg = await gate.loadAction(path).catch(() => null)
   const raw = isDict(cfg) && Array.isArray(cfg.session_start) ? cfg.session_start : []
   const source = jqStr(payload.source)
-  const items = raw.map(parseItem).filter((i): i is Item => i !== undefined && (i.on === undefined || i.on.includes(source)))
+  const items = raw.map((r) => parseItem(r, gate.maxTimeout)).filter((i): i is Item => i !== undefined && (i.on === undefined || i.on.includes(source)))
   if (items.length === 0) return ok()
   const env = { ...gate.baseEnv, CLAUDE_GATE_FILES: '', CLAUDE_SESSION_SOURCE: source }
   const done = await Promise.all(

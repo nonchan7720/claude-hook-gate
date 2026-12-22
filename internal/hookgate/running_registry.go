@@ -21,6 +21,8 @@ type RunningEntry struct {
 	Started int64  `json:"started"`
 	// Result は "", "ok", "fail"。
 	Result string `json:"result,omitempty"`
+	// TimeoutMs はこのコマンドの実行時間の上限。max_timeout の既定（600 秒）を超えるときだけ入る。残骸の判定に使う。
+	TimeoutMs int64 `json:"timeoutMs,omitempty"`
 	// Ended は完了時刻（nil は未完了）。完了項目の所要時間をここで固定する。
 	Ended *int64 `json:"ended,omitempty"`
 	// Waiting は同じ実行を別のエージェントが走らせていて、その完了を待っている。
@@ -31,9 +33,16 @@ type RunningEntry struct {
 func Int64Ptr(v int64) *int64 { return &v }
 
 const (
-	maxRunMs = 600_000           // コマンド 1 本の最大実行時間（gate の MAX_TIMEOUT_MS と同じ）
-	staleMs  = maxRunMs + 60_000 // これより古い開始時刻だけの一覧は、落ちたプロセスの残骸とみなす
+	staleGraceMs = 60_000 // 実行時間の上限を超えてから、この時間が経った一覧は落ちたプロセスの残骸とみなす
 )
+
+// lifeMs はこの項目が残り得る長さ（開始から）。待っている側は相手の実行の上限を知らないので、max_timeout の最大を前提にする。
+func (e RunningEntry) lifeMs() int64 {
+	if e.Waiting {
+		return MaxTimeoutLimit * 1000
+	}
+	return max(int64(DefaultMaxTimeout*1000), e.TimeoutMs)
+}
 
 // GateStatusDir は状態ファイルとログの置き場所（gate.yaml は動かさない）。
 func GateStatusDir(io Io) string { return Join(io.ProjectConfigDir(), ".gate-status") }
@@ -76,6 +85,9 @@ func entryFromDict(d Dict) RunningEntry {
 	if f, ok := numberOf(d["started"]); ok {
 		e.Started = int64(f)
 	}
+	if f, ok := numberOf(d["timeoutMs"]); ok {
+		e.TimeoutMs = int64(f)
+	}
 	if s, ok := d["result"].(string); ok {
 		e.Result = s
 	}
@@ -107,11 +119,11 @@ func MergeRunning(texts []string, now int64) []RunningEntry {
 		if len(entries) == 0 {
 			continue
 		}
-		newest := entries[0].Started
+		deadline := entries[0].Started + entries[0].lifeMs()
 		for _, e := range entries {
-			newest = max(newest, e.Started)
+			deadline = max(deadline, e.Started+e.lifeMs())
 		}
-		if newest < now-staleMs {
+		if deadline < now-staleGraceMs {
 			continue
 		}
 		groups = append(groups, entries)

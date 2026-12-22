@@ -39,6 +39,7 @@ import type { Io } from './io.ts'
 import { basename, dirname, isAbsolute, join, normpath } from './path.ts'
 import { isDict } from './pyutil.ts'
 import { gateStatusDir } from './running-registry.ts'
+import { MAX_TIMEOUT_LIMIT } from './timeouts.ts'
 
 export type SharedOutcome = { out: string; ok: boolean; timedOut: boolean; logpath: string }
 
@@ -110,7 +111,9 @@ type Hooks = { onWait?: () => void | Promise<void>; serial?: string; maxParallel
  */
 export type SharedExecute = (pidFiles: string[], files: string[]) => Promise<SharedOutcome>
 
-const REQUEST_STALE_MS = MAX_WAIT_MS + GRACE_MS // これより古い置き分は、落ちた待ち側の残骸とみなす
+// これより古い置き分は、落ちた待ち側の残骸とみなす。待ちは相手の実行が終わるまで続くので、max_timeout の最大を前提にする
+// （待つ側と設定の違うプロセスが読むことがある）。
+const REQUEST_STALE_MS = MAX_TIMEOUT_LIMIT * 1000 + GRACE_MS
 const SLOT_WAIT_MS = 5000 // 枠が空くのを 1 回に待つ長さ。超えたら死んだ枠を片付けてから待ち直す
 
 /**

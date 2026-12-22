@@ -287,7 +287,9 @@ func (r *sharedRun) lead(slot slotLease) SharedOutcome {
 // 同じコマンドをエージェントの数だけ順に走らせる代わりに、溜まった分を 1 回で済ませるため。
 // 置いた分は RunShared を抜けるときに自分で消す（実行側に消されていればそれでよい）。
 
-const requestStaleMs = maxWaitMs + graceMs // これより古い置き分は、落ちた待ち側の残骸とみなす
+// requestStaleMs より古い置き分は、落ちた待ち側の残骸とみなす。待ちは相手の実行が終わるまで続くので、max_timeout の最大を
+// 前提にする（待つ側と設定の違うプロセスが読むことがある）。
+const requestStaleMs = MaxTimeoutLimit*1000 + graceMs
 
 // postRequest は自分の対象ファイル一覧を queue に置く（1 回だけ。一覧が空なら置かない: 空の一覧は何にでも含まれる）。
 func (r *sharedRun) postRequest() {

@@ -6,6 +6,69 @@ import type { DirEntry, EnvVars, Io, RunOptions, RunResult, Stat } from './io.ts
 
 const errorText = (e: unknown): string => (e instanceof Error ? e.message : String(e))
 
+const PROCESS_RUN_MAX_MS = 600_000 // $.process.run が受け付ける timeoutMs の上限
+const OUTPUT_MAX_BYTES = 4_194_304 // $.process.run が 1 ストリームに返す上限。spawn の出力も同じところで打ち切る
+// 打ち切ったあと、エンジンがプロセスとその子孫を止め終わるのを待つ時間（SIGTERM の 2 秒後に SIGKILL する）。
+const KILL_WAIT_SECONDS = '2.5'
+
+/** text の先頭から UTF-8 で room バイトに収まる分と、そのバイト数。 */
+function headBytes(text: string, room: number): [string, number] {
+  let used = 0
+  let end = 0
+  for (const ch of text) {
+    const c = ch.codePointAt(0) ?? 0
+    const n = c < 0x80 ? 1 : c < 0x800 ? 2 : c < 0x10000 ? 3 : 4
+    if (used + n > room) break
+    used += n
+    end += ch.length
+  }
+  return [text.slice(0, end), used]
+}
+
+/**
+ * $.process.run の上限（600 秒）を超える timeoutMs の実行。$.process.spawn には時間の上限が無いので、ここで計って打ち切る。
+ * ストリームを手放すと、エンジンがプロセスを子孫ごと止める（hook が中断されたときや mod が終わるときも同じ）。結果は
+ * $.process.run に合わせる: 打ち切ったら出力は返さない。
+ */
+async function runSpawned($: Engine, argv: readonly string[], options: RunOptions, timeoutMs: number): Promise<RunResult> {
+  let timedOut = false
+  let timer: { cancel(): void } | undefined
+  try {
+    const stream = $.process.spawn({
+      argv,
+      ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
+      ...(options.env !== undefined ? { env: options.env } : {}),
+      ...(options.stdin !== undefined ? { input: options.stdin } : {}),
+    })
+    timer = $.clock.after(timeoutMs, () => {
+      timedOut = true
+      void stream.return(undefined as never).catch(() => undefined)
+    })
+    const out = { stdout: '', stderr: '' }
+    const room = { stdout: OUTPUT_MAX_BYTES, stderr: OUTPUT_MAX_BYTES }
+    for (;;) {
+      const r = await stream.next()
+      if (timedOut) break
+      if (r.done) {
+        // 中断などで、終了コードを受け取らずにストリームが閉じた。
+        if (!r.value) return { exitCode: 1, stdout: '', stderr: '', timedOut: false, error: 'aborted' }
+        return { exitCode: r.value.code ?? 1, ...out, timedOut: false }
+      }
+      const { stream: name, text } = r.value
+      const [head, used] = headBytes(text, room[name])
+      out[name] += head
+      room[name] = head.length < text.length ? 0 : room[name] - used
+    }
+  } catch (e) {
+    if (!timedOut) return { exitCode: 1, stdout: '', stderr: '', timedOut: false, error: errorText(e) }
+  } finally {
+    timer?.cancel()
+  }
+  // プロセスが残っているうちに呼び出し側がロックや枠を外さないようにする。
+  await $.process.run(['sleep', KILL_WAIT_SECONDS]).catch(() => undefined)
+  return { exitCode: 1, stdout: '', stderr: '', timedOut: true }
+}
+
 /** `$.env.get` は名前をソース上の文字列リテラルで書く必要があるので、参照する変数を1つずつ並べる。 */
 async function readEnv($: Engine): Promise<EnvVars> {
   const [
@@ -75,6 +138,7 @@ export async function createIo($: Engine, options: Readonly<Record<string, unkno
   }
 
   const run = async (argv: readonly string[], options: RunOptions = {}): Promise<RunResult> => {
+    if (options.timeoutMs !== undefined && options.timeoutMs > PROCESS_RUN_MAX_MS) return runSpawned($, argv, options, options.timeoutMs)
     try {
       const r = await $.process.run(argv, {
         ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),

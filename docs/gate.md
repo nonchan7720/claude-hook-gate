@@ -31,6 +31,24 @@ sequenceDiagram
 
 Commands get the files concerned in the environment variable `CLAUDE_GATE_FILES` (for example `rubocop $CLAUDE_GATE_FILES`). The default timeout is 300 seconds.
 
+## Timeouts longer than 600 seconds (max_timeout)
+
+`timeout:` is how long one command may run (default 300 seconds, 10 in `session_start`). The top-level `max_timeout` is the ceiling on every `timeout:`, in seconds: default 600, at most 3600. A larger value is cut to 3600; `0`, a negative number or anything that is not a number means the default. To run a command for more than 600 seconds, raise both.
+
+```yaml
+max_timeout: 1800        # ceiling for one command (default 600, at most 3600)
+rules:
+  - match: "**/*.py"
+    run:
+      - cmd: "pytest"
+        timeout: 1500    # this command's own limit (without it, still 300)
+      - "ruff check ."   # 300
+```
+
+- Like `max_parallel`, it is read from the project root's `gate.yaml`, not from a worktree's own.
+- When the hooks run as the binary (`hooks/hooks.json`), the whole hook, including the wait for a slot and all its commands together, is cut off after 3600 seconds.
+- Codex's hook `timeout` is still 600 seconds, so a Codex hook is cut off there whatever `max_timeout` says.
+
 ## When something fails
 
 - **After an edit (`rules`).** A failure does not block anything: it goes back to Claude as information (`additionalContext`), since a change that is still in progress often fails its checks. The failed files are remembered and the rule is rerun, on the current content, when Claude stops. If it still fails the stop is blocked, so a lint failure cannot be left behind.
@@ -66,7 +84,7 @@ Runs commands when a session starts and adds their stdout to the context (a code
 session_start:
   - name: depgraph
     cmd: "command -v depgraph >/dev/null || exit 0; depgraph hook session-start --format text"
-    timeout: 10                             # seconds; default 10, at most 600
+    timeout: 10                             # seconds; default 10, at most max_timeout (600)
     on: [startup, resume, clear, compact]   # default: all
     background: false                       # true: start it and do not wait
 ```
@@ -163,7 +181,7 @@ feedback-gate exec [--name <name>] [--timeout <sec>] -- <command> [args...]
 | Option | Meaning |
 | --- | --- |
 | `--name <name>` | The name shown while waiting (default: the command line) |
-| `--timeout <sec>` | How long the slot is leased (default 1800). Counted from when the slot is taken, and not capped at the gate's 600 seconds. **It does not stop the command**: once it has passed, another run may take the slot while the command keeps running |
+| `--timeout <sec>` | How long the slot is leased (default 1800). Counted from when the slot is taken, and not capped by the gate's `max_timeout`. **It does not stop the command**: once it has passed, another run may take the slot while the command keeps running |
 
 With lefthook:
 

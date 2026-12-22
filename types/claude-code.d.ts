@@ -40,6 +40,15 @@ declare module 'claude-code' {
 
   export type Timer = { cancel(): void }
 
+  export type ProcessSpawnInit = {
+    argv: readonly string[]
+    cwd?: string
+    env?: Record<string, string>
+    input?: string
+  }
+  export type ProcessSpawnChunk = { stream: 'stdout' | 'stderr'; text: string }
+  export type ProcessSpawnExit = { code: number | null; signal: string | null }
+
   /** エンジンインターフェース（`$`）のうち、このプラグインが使う名詞とメソッド。 */
   export interface Engine {
     plugin: { root: string }
@@ -49,7 +58,7 @@ declare module 'claude-code' {
       cwd(): Promise<string>
     }
     env: { get(name: string): Promise<string | undefined> }
-    clock: { now(): Promise<number>; every(ms: number, fn: () => void): Timer }
+    clock: { now(): Promise<number>; every(ms: number, fn: () => void): Timer; after(ms: number, fn: () => void): Timer }
     ui: {
       status(text: string | undefined): void
       /** `ui.render` を描き直させる（毎秒 10 回まで）。 */
@@ -62,7 +71,11 @@ declare module 'claude-code' {
       exists(path: string): Promise<boolean>
       stat(path: string): Promise<FsStat>
     }
-    process: { run(argv: readonly string[], init?: ProcessRunInit): Promise<ProcessRunResult> }
+    process: {
+      run(argv: readonly string[], init?: ProcessRunInit): Promise<ProcessRunResult>
+      /** 時間の上限が無い。ストリームを手放す（return する）とプロセスは子孫ごと止められる。戻り値は終了コード。 */
+      spawn(init: ProcessSpawnInit): AsyncGenerator<ProcessSpawnChunk, ProcessSpawnExit>
+    }
     /** スラッシュコマンドの登録。 */
     command: { register(command: { name: string; description: string; argumentHint?: string }): Promise<unknown> }
   }

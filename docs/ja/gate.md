@@ -31,6 +31,24 @@ sequenceDiagram
 
 コマンドには、対象ファイルが環境変数 `CLAUDE_GATE_FILES` で渡ります（例: `rubocop $CLAUDE_GATE_FILES`）。既定のタイムアウトは 300 秒です。
 
+## 600 秒を超えるタイムアウト（max_timeout）
+
+`timeout:` はコマンド 1 本を走らせてよい時間です（既定 300 秒、`session_start` は 10 秒）。トップレベルの `max_timeout`（秒）は、すべての `timeout:` の上限です。既定は 600、最大は 3600 です。3600 を超える値は 3600 に切り詰め、0 以下や数値でない値は既定値になります。600 秒を超えて走らせるには、両方を上げます。
+
+```yaml
+max_timeout: 1800        # コマンド 1 本の上限（既定 600、最大 3600）
+rules:
+  - match: "**/*.py"
+    run:
+      - cmd: "pytest"
+        timeout: 1500    # このコマンドの制限（書かなければ 300 のまま）
+      - "ruff check ."   # 300
+```
+
+- `max_parallel` と同じく、プロジェクトルートの `gate.yaml` の値を使います（worktree 側の値は使いません）。
+- hook をバイナリで走らせる経路（`hooks/hooks.json`）では、枠待ちと全コマンドを合わせた hook 全体が 3600 秒で打ち切られます。
+- Codex の hook の `timeout` は 600 秒のままなので、Codex では `max_timeout` に関係なくそこで打ち切られます。
+
 ## 失敗したとき
 
 - **編集直後（`rules`）。** 失敗しても何もブロックしません。変更の途中ではチェックが落ちるのが普通のこともあるので、Claude への情報（`additionalContext`）として返すだけです。失敗したファイルは控えられ、停止時にそのルールを最新の内容で再実行します。まだ失敗なら停止をブロックします。lint の失敗を直さずに終えることはできません。
@@ -66,7 +84,7 @@ Claude はこれを受けて完了を報告して止まります。止めたい�
 session_start:
   - name: depgraph
     cmd: "command -v depgraph >/dev/null || exit 0; depgraph hook session-start --format text"
-    timeout: 10                             # 秒。既定 10、上限 600
+    timeout: 10                             # 秒。既定 10、上限 max_timeout（600）
     on: [startup, resume, clear, compact]   # 省略時はすべて
     background: false                       # true なら起動するだけで待たない
 ```
@@ -163,7 +181,7 @@ feedback-gate exec [--name <name>] [--timeout <秒>] -- <command> [args...]
 | オプション | 意味 |
 | --- | --- |
 | `--name <name>` | 待機中の表示に使う名前（省略時はコマンドライン） |
-| `--timeout <秒>` | 枠の貸出期限（既定 1800）。枠を取ってから数え、ゲートの上限の 600 秒では切り詰めません。**コマンドは止めません**。過ぎると、コマンドが走ったまま他の実行に枠を奪われることがあります |
+| `--timeout <秒>` | 枠の貸出期限（既定 1800）。枠を取ってから数え、ゲートの `max_timeout` では切り詰めません。**コマンドは止めません**。過ぎると、コマンドが走ったまま他の実行に枠を奪われることがあります |
 
 lefthook での例:
 
