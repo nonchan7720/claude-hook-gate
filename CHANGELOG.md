@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.25.0](https://github.com/nonchan7720/claude-hook-gate/compare/v0.24.0...v0.25.0) (2026-12-22)
+
+
+### Features
+
+* **gate:** add `feedback-gate exec` and max_timeout ([#124](https://github.com/nonchan7720/claude-hook-gate/issues/124)) ([45eadc9](https://github.com/nonchan7720/claude-hook-gate/commit/45eadc9ef5d5619cd05a02f82caa875d583ee5c4))
+
 ## [0.24.0](https://github.com/nonchan7720/claude-hook-gate/compare/v0.23.1...v0.24.0) (2026-12-19)
 
 
