@@ -149,3 +149,56 @@ rules:
 
 - `files: false`: for a command that runs the whole project whatever the file list. It is shared even when the file lists differ.
 - `share: false`: never shared and never waits; always runs at once.
+
+## Counting other commands in max_parallel (feedback-gate exec)
+
+Lint and tests run by a git `pre-push` hook (lefthook and the like) compete for CPU with the gate's commands. `exec` runs any command inside one of the same `max_parallel` slots.
+
+```bash
+feedback-gate exec [--name <name>] [--timeout <sec>] -- <command> [args...]
+```
+
+| Option | Meaning |
+| --- | --- |
+| `--name <name>` | The name shown while waiting (default: the command line) |
+| `--timeout <sec>` | How long the slot is leased (default 1800). Counted from when the slot is taken, and not capped at the gate's 600 seconds. **It does not stop the command**: once it has passed, another run may take the slot while the command keeps running |
+
+With lefthook:
+
+```yaml
+pre-push:
+  parallel: true
+  jobs:
+    - name: ts-lint
+      run: feedback-gate exec --name ts-lint -- pnpm lint
+    - name: go-test
+      run: feedback-gate exec --name go-test -- go test ./...
+```
+
+- It waits for a free slot, then starts the command. While it waits, it prints one line to stderr: `[gate] waiting: <name>`.
+- stdin, stdout and stderr are passed through, and the exit code is the command's (128 + signal number when a signal ended it).
+- When a slot cannot be used (no `gate.yaml` or an unreadable one, `max_parallel: false`, a shared directory that cannot be written), the command runs at once.
+- `gate.yaml` is looked up in `CLAUDE_PROJECT_DIR`, or else in the current directory. It is not searched for in parent directories, so run `exec` at the root of the worktree (git hooks start there).
+- Nested `exec`: the inner one takes no slot (the outer one passes `FEEDBACK_GATE_IN_EXEC=1`).
+- A gate command already holds a slot but does not set that variable. If a command in `gate.yaml` ends up calling `exec` (for example through `lefthook run pre-push`), set `FEEDBACK_GATE_IN_EXEC=1` in that command, or the inner `exec` may wait for the slot its own gate holds.
+- On SIGINT, SIGTERM or SIGHUP the signal is forwarded to the command, and the slot is returned after it exits. A slot left behind by SIGKILL is taken over once the command is gone.
+
+### Where the binary is
+
+The plugin does not put `feedback-gate` on `PATH`. It is at `${FEEDBACK_GATE_CACHE_DIR:-${XDG_CACHE_HOME:-~/.cache}/feedback-gate}/<version>/feedback-gate`. So that the same `lefthook.yml` also works without the plugin (other people, CI), add a thin wrapper such as `scripts/gate-exec.sh` to your project: it goes through `exec` when the binary is there, and runs the command directly otherwise.
+
+```sh
+#!/bin/sh
+# usage: scripts/gate-exec.sh <name> <command> [args...]
+name=$1
+shift
+cache=${FEEDBACK_GATE_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/feedback-gate}
+bin=$(ls -d "$cache"/[0-9]*/feedback-gate 2>/dev/null | sort -V | tail -1)
+# A version without exec fails this probe (it takes no slot), and so does a missing binary.
+if FEEDBACK_GATE_IN_EXEC=1 "$bin" exec -- true >/dev/null 2>&1; then
+  exec "$bin" exec --name "$name" -- "$@"
+fi
+exec "$@"
+```
+
+Then write `run: sh scripts/gate-exec.sh go-test go test ./...`.

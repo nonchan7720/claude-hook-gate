@@ -405,6 +405,11 @@ func waitSlot(io Io, dir string, maxParallel int64) {
 
 // RunWithSlot は共有も直列化もしない実行を、同時実行枠だけ取って走らせる（share: false 用）。
 func RunWithSlot(io Io, maxParallel int, timeoutMs int64, execute func(pidFiles []string) SharedOutcome) SharedOutcome {
+	return RunWithSlotHooks(io, maxParallel, timeoutMs, nil, execute)
+}
+
+// RunWithSlotHooks は RunWithSlot に待機の通知を足したもの。onWait（nil 可）は枠が空くのを待ち始めるとき（最初の 1 回）に呼ばれる。
+func RunWithSlotHooks(io Io, maxParallel int, timeoutMs int64, onWait func(), execute func(pidFiles []string) SharedOutcome) SharedOutcome {
 	if maxParallel <= 0 {
 		return execute(nil)
 	}
@@ -418,6 +423,10 @@ func RunWithSlot(io Io, maxParallel int, timeoutMs int64, execute func(pidFiles 
 				pidFiles = []string{Join(slot, "pid")}
 			}
 			return execute(pidFiles)
+		}
+		if onWait != nil {
+			onWait()
+			onWait = nil
 		}
 		waitSlot(io, dir, int64(maxParallel))
 	}

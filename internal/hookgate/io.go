@@ -55,8 +55,10 @@ type Stat struct {
 type RunOptions struct {
 	Cwd string
 	// Env はホストの環境変数の上に重ねる値。
-	Env   map[string]string
-	Stdin string
+	Env map[string]string
+	// UnsetEnv はホストの環境変数から外す名前。
+	UnsetEnv []string
+	Stdin    string
 	// TimeoutMs が 0 のときは打ち切らない。
 	TimeoutMs int64
 	// DieWithParent は、hook のプロセスが SIGKILL などで突然死んだときに、子のプロセスグループも道連れにしたいときに立てる

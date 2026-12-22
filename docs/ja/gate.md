@@ -149,3 +149,56 @@ rules:
 
 - `files: false`: ファイル一覧に関係なく全体を走らせるコマンドに付けます。対象ファイルが違っても共有します。
 - `share: false`: 共有も待ち合わせもせず、常にすぐ自分で実行します。
+
+## 外部のコマンドも同時実行枠に入れる（feedback-gate exec）
+
+git の `pre-push` hook（lefthook など）で走る lint やテストは、ゲートのコマンドと CPU を取り合います。`exec` を使うと、任意のコマンドを同じ `max_parallel` の枠に入れて走らせられます。
+
+```bash
+feedback-gate exec [--name <name>] [--timeout <秒>] -- <command> [args...]
+```
+
+| オプション | 意味 |
+| --- | --- |
+| `--name <name>` | 待機中の表示に使う名前（省略時はコマンドライン） |
+| `--timeout <秒>` | 枠の貸出期限（既定 1800）。枠を取ってから数え、ゲートの上限の 600 秒では切り詰めません。**コマンドは止めません**。過ぎると、コマンドが走ったまま他の実行に枠を奪われることがあります |
+
+lefthook での例:
+
+```yaml
+pre-push:
+  parallel: true
+  jobs:
+    - name: ts-lint
+      run: feedback-gate exec --name ts-lint -- pnpm lint
+    - name: go-test
+      run: feedback-gate exec --name go-test -- go test ./...
+```
+
+- 枠が空くまで待ってからコマンドを起動します。待っている間は、標準エラーに 1 行だけ `[gate] 待機中: <name>` と出します。
+- 標準入出力はそのまま通し、終了コードはコマンドのものを返します（シグナルで終了したときは 128 + シグナル番号）。
+- 枠を使えないとき（`gate.yaml` が無い・読めない、`max_parallel: false`、共有ディレクトリに書けない）は、待たずにそのまま実行します。
+- `gate.yaml` は `CLAUDE_PROJECT_DIR`、無ければ現在のディレクトリから探します。親ディレクトリはたどらないので、worktree のルートで実行してください（git hook はルートで始まります）。
+- `exec` の入れ子では、内側は枠を取りません（外側が `FEEDBACK_GATE_IN_EXEC=1` を渡します）。
+- ゲートのコマンドは枠を持っていますが、この環境変数は立てません。`gate.yaml` のコマンドから `exec` が呼ばれる場合（`lefthook run pre-push` を経由するなど）は、そのコマンドで `FEEDBACK_GATE_IN_EXEC=1` を指定してください。指定しないと、内側の `exec` が自分のゲートの持つ枠を待つことがあります。
+- SIGINT / SIGTERM / SIGHUP を受けると、コマンドに同じシグナルを転送し、終了を待って枠を返します。SIGKILL で枠が残っても、コマンドが終わっていれば奪い直されます。
+
+### バイナリの場所
+
+プラグインは `feedback-gate` を `PATH` に置きません。場所は `${FEEDBACK_GATE_CACHE_DIR:-${XDG_CACHE_HOME:-~/.cache}/feedback-gate}/<version>/feedback-gate` です。プラグインの無い環境（他の人、CI）でも同じ `lefthook.yml` が動くように、`scripts/gate-exec.sh` のような薄いラッパーをプロジェクトに置いてください。バイナリがあれば `exec` 経由で、無ければ直接実行します。
+
+```sh
+#!/bin/sh
+# 使い方: scripts/gate-exec.sh <name> <command> [args...]
+name=$1
+shift
+cache=${FEEDBACK_GATE_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/feedback-gate}
+bin=$(ls -d "$cache"/[0-9]*/feedback-gate 2>/dev/null | sort -V | tail -1)
+# exec の無い版やバイナリが無い場合は、この確認が失敗する（確認では枠を取らない）。
+if FEEDBACK_GATE_IN_EXEC=1 "$bin" exec -- true >/dev/null 2>&1; then
+  exec "$bin" exec --name "$name" -- "$@"
+fi
+exec "$@"
+```
+
+lefthook では `run: sh scripts/gate-exec.sh go-test go test ./...` のように書きます。
