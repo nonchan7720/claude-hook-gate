@@ -235,4 +235,7 @@ hookList:
   agentLaunchGuard: "show and confirm a prompt before sending it to a subagent"
   autoCount: "raise count by 1 automatically on a violation"
   language: "language of the messages"
+
+exec:
+  waiting: "[gate] waiting: {{name}}"
 `;var i=e;export{i as default};
