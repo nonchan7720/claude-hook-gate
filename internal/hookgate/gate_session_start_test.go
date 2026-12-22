@@ -107,10 +107,10 @@ func TestSessionStartGate(t *testing.T) {
 	})
 
 	t.Run("a timeout above 600 is capped to 600", func(t *testing.T) {
-		it, ok := parseSessionStartItem(Dict{"cmd": "x", "timeout": float64(9999)})
+		it, ok := parseSessionStartItem(Dict{"cmd": "x", "timeout": float64(9999)}, DefaultMaxTimeout)
 		require.True(t, ok)
 		assert.InDelta(t, 600, it.timeout, 0)
-		it, _ = parseSessionStartItem(Dict{"cmd": "x"})
+		it, _ = parseSessionStartItem(Dict{"cmd": "x"}, DefaultMaxTimeout)
 		assert.InDelta(t, 10, it.timeout, 0)
 	})
 

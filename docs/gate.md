@@ -31,6 +31,24 @@ sequenceDiagram
 
 Commands get the files concerned in the environment variable `CLAUDE_GATE_FILES` (for example `rubocop $CLAUDE_GATE_FILES`). The default timeout is 300 seconds.
 
+## Timeouts longer than 600 seconds (max_timeout)
+
+`timeout:` is how long one command may run (default 300 seconds, 10 in `session_start`). The top-level `max_timeout` is the ceiling on every `timeout:`, in seconds: default 600, at most 3600. A larger value is cut to 3600; `0`, a negative number or anything that is not a number means the default. To run a command for more than 600 seconds, raise both.
+
+```yaml
+max_timeout: 1800        # ceiling for one command (default 600, at most 3600)
+rules:
+  - match: "**/*.py"
+    run:
+      - cmd: "pytest"
+        timeout: 1500    # this command's own limit (without it, still 300)
+      - "ruff check ."   # 300
+```
+
+- Like `max_parallel`, it is read from the project root's `gate.yaml`, not from a worktree's own.
+- When the hooks run as the binary (`hooks/hooks.json`), the whole hook, including the wait for a slot and all its commands together, is cut off after 3600 seconds.
+- Codex's hook `timeout` is still 600 seconds, so a Codex hook is cut off there whatever `max_timeout` says.
+
 ## When something fails
 
 - **After an edit (`rules`).** A failure does not block anything: it goes back to Claude as information (`additionalContext`), since a change that is still in progress often fails its checks. The failed files are remembered and the rule is rerun, on the current content, when Claude stops. If it still fails the stop is blocked, so a lint failure cannot be left behind.
@@ -66,7 +84,7 @@ Runs commands when a session starts and adds their stdout to the context (a code
 session_start:
   - name: depgraph
     cmd: "command -v depgraph >/dev/null || exit 0; depgraph hook session-start --format text"
-    timeout: 10                             # seconds; default 10, at most 600
+    timeout: 10                             # seconds; default 10, at most max_timeout (600)
     on: [startup, resume, clear, compact]   # default: all
     background: false                       # true: start it and do not wait
 ```
@@ -134,6 +152,8 @@ When the main agent and subagents want to run the same command at the same time,
 | Several agents wait for the same `name` | Their files are combined into one run, and all of them get that result |
 
 - At most `max_parallel` (default 2) gate commands run at once in the whole project, including other worktrees of the same repository.
+- Claude Code, Codex and [`exec`](#counting-other-commands-in-max_parallel-feedback-gate-exec) take the same slots, kept in `~/.claude/.gate-status/shared/<project_id>/` (`~/.agents/...` when only `~/.agents` exists).
+- When `.claude/gate.yaml` and `.agents/gate.yaml` set different `max_parallel` values, each side uses its own: Claude Code and `exec` read `.claude/` first, Codex `.agents/` first. A side only looks at as many slots as its own number, so the total can reach the larger one.
 - In a combined run, a failure in another agent's file is a failure for everyone who took the result.
 - Finished results are never reused; only overlapping runs are merged.
 
@@ -149,3 +169,59 @@ rules:
 
 - `files: false`: for a command that runs the whole project whatever the file list. It is shared even when the file lists differ.
 - `share: false`: never shared and never waits; always runs at once.
+
+## Counting other commands in max_parallel (feedback-gate exec)
+
+Lint and tests run by a git `pre-push` hook (lefthook and the like) compete for CPU with the gate's commands. `exec` runs any command inside one of the same `max_parallel` slots.
+
+```bash
+feedback-gate exec [--name <name>] [--timeout <sec>] -- <command> [args...]
+```
+
+| Option | Meaning |
+| --- | --- |
+| `--name <name>` | The name shown while waiting (default: the command line) |
+| `--timeout <sec>` | How long the slot is leased (default 1800). Counted from when the slot is taken, and not capped by the gate's `max_timeout`. **It does not stop the command**: once it has passed, another run may take the slot while the command keeps running |
+
+With lefthook:
+
+```yaml
+pre-push:
+  parallel: true
+  jobs:
+    - name: ts-lint
+      run: feedback-gate exec --name ts-lint -- pnpm lint
+    - name: go-test
+      run: feedback-gate exec --name go-test -- go test ./...
+```
+
+- It waits for a free slot, then starts the command. While it waits, it prints one line to stderr: `[gate] waiting: <name>`.
+- stdin, stdout and stderr are passed through, and the exit code is the command's (128 + signal number when a signal ended it).
+- When a slot cannot be used (no `gate.yaml` or an unreadable one, `max_parallel: false`, a shared directory that cannot be written), the command runs at once. A command that Codex runs inside its sandbox cannot write to `~/.claude`, so an `exec` there is not counted. Codex's hooks run outside the sandbox, so its gate is.
+- On Windows the limit is not expected to hold for `exec` (the slot checks are written for Linux and macOS; not tried on Windows).
+- `gate.yaml` is looked up in `CLAUDE_PROJECT_DIR`, or else in the current directory. It is not searched for in parent directories, so run `exec` at the root of the worktree (git hooks start there).
+- Nested `exec`: the inner one takes no slot (the outer one passes `FEEDBACK_GATE_IN_EXEC=1`).
+- Nesting with the gate works the same way. A gate command that holds a slot gets `FEEDBACK_GATE_IN_EXEC=1`, so an `exec` inside it (for example through `lefthook run pre-push`) takes no slot. A gate that runs inside `exec` takes none either.
+- On SIGINT, SIGTERM or SIGHUP the signal is forwarded to the command, and the slot is returned after it exits. SIGINT is not forwarded while `exec` is in the foreground of its terminal: Ctrl-C already reaches the command, and a second signal would make some tools quit without cleaning up. An ignored signal (SIGHUP under `nohup`) stays ignored. A slot left behind by SIGKILL is taken over once the command is gone.
+- When the lease has passed and another run has taken the slot, `exec` leaves that slot alone when it finishes.
+- A command found through a relative `PATH` entry runs, and so does a script without a shebang (with `sh`), as they would from a shell.
+
+### Where the binary is
+
+The plugin does not put `feedback-gate` on `PATH`. It is at `${FEEDBACK_GATE_CACHE_DIR:-${XDG_CACHE_HOME:-~/.cache}/feedback-gate}/<version>/feedback-gate`. So that the same `lefthook.yml` also works without the plugin (other people, CI), add a thin wrapper such as `scripts/gate-exec.sh` to your project: it goes through `exec` when the binary is there, and runs the command directly otherwise.
+
+```sh
+#!/bin/sh
+# usage: scripts/gate-exec.sh <name> <command> [args...]
+name=$1
+shift
+cache=${FEEDBACK_GATE_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/feedback-gate}
+bin=$(ls -d "$cache"/[0-9]*/feedback-gate 2>/dev/null | sort -V | tail -1)
+# A version without exec fails this probe (it takes no slot), and so does a missing binary.
+if FEEDBACK_GATE_IN_EXEC=1 "$bin" exec -- true >/dev/null 2>&1; then
+  exec "$bin" exec --name "$name" -- "$@"
+fi
+exec "$@"
+```
+
+Then write `run: sh scripts/gate-exec.sh go-test go test ./...`.

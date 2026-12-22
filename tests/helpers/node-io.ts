@@ -155,7 +155,8 @@ function runProcess(argv: readonly string[], options: RunOptions = {}): Promise<
     let child: ReturnType<typeof spawn>
     try {
       // サブエージェント経由で起動された場合に親の CLAUDE_AGENT_ID が漏れ込むと、agent_id 無しのテストが環境依存になる。
-      const { CLAUDE_AGENT_ID: _inherited, ...inheritedEnv } = process.env
+      // FEEDBACK_GATE_IN_EXEC も同じ（このリポジトリの gate がテストを走らせると立っている）。
+      const { CLAUDE_AGENT_ID: _inherited, FEEDBACK_GATE_IN_EXEC: _slot, ...inheritedEnv } = process.env
       child = spawn(cmd, args, {
         cwd: options.cwd,
         env: { ...inheritedEnv, ...options.env },

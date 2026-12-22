@@ -12,6 +12,7 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -44,6 +45,7 @@ func PickEnv(environ map[string]string) EnvVars {
 		FeedbackGateAskAgentTypes:   environ["FEEDBACK_GATE_ASK_AGENT_TYPES"],
 		FeedbackGateAllowRecipients: environ["FEEDBACK_GATE_ALLOW_RECIPIENTS"],
 		FeedbackGateHookSource:      environ["FEEDBACK_GATE_HOOK_SOURCE"],
+		FeedbackGateInExec:          environ[envInExec],
 	}
 }
 
@@ -219,12 +221,12 @@ func (o *osIo) Redraw() {}
 func (o *osIo) Every(int64, func()) func() { return func() {} }
 
 // childEnv は子プロセスの環境: 現在の環境から CLAUDE_AGENT_ID を除き（サブエージェント経由で起動された場合に親の
-// agent_id が漏れ込むと判定が環境依存になる）、extra を重ねる。
-func childEnv(extra map[string]string) []string {
+// agent_id が漏れ込むと判定が環境依存になる）と unset の名前を除き、extra を重ねる。
+func childEnv(extra map[string]string, unset []string) []string {
 	var env []string
 	for _, kv := range os.Environ() {
 		k, _, _ := strings.Cut(kv, "=")
-		if k == "CLAUDE_AGENT_ID" {
+		if k == "CLAUDE_AGENT_ID" || slices.Contains(unset, k) {
 			continue
 		}
 		if _, over := extra[k]; over {
@@ -282,7 +284,7 @@ func runProcess(argv []string, opts RunOptions) RunResult {
 	}
 	cmd := exec.CommandContext(context.Background(), name, argv[1:]...)
 	cmd.Dir = opts.Cwd
-	cmd.Env = childEnv(opts.Env)
+	cmd.Env = childEnv(opts.Env, opts.UnsetEnv)
 	cmd.Stdin = strings.NewReader(opts.Stdin)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout

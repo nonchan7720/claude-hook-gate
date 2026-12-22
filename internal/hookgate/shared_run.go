@@ -40,6 +40,7 @@ package hookgate
 // キーには root・cwd が入るので、worktree が違えば結果は共有されない（別のコードを見ているため）。
 
 import (
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -87,10 +88,12 @@ var (
 	pidRe          = regexp.MustCompile(`^\d+$`)
 )
 
-// SharedDir は共有・直列化のロックと結果の置き場所: ~/.claude/.gate-status/shared/<project_id>/。project_id は
+// SharedDir は共有・直列化のロックと結果の置き場所: ~/.claude/.gate-status/shared/<project_id>/。Claude Code と Codex と exec が
+// 同じ枠を取り合うように、設定ディレクトリは host の優先順（ConfigDirNames）によらず ClaudeConfigDirs の順で選ぶ
+// （~/.claude が無く ~/.agents だけあれば ~/.agents）。project_id は
 // `git rev-parse --git-common-dir` の絶対パス（同じリポジトリならどの worktree からでも同じ）から作る
-// `<名前>-<ハッシュ>`。git でない・失敗したときは projectDir の絶対パスから作る。HOME が無ければ従来どおり
-// GateStatusDir(io)/shared。git の呼び出しを毎回しないよう、プロセス内でキャッシュする。
+// `<名前>-<ハッシュ>`。git でない・失敗したときは projectDir の絶対パスから作る。HOME が無ければ
+// projectDir の設定ディレクトリ（同じ順で選ぶ）の .gate-status/shared。git の呼び出しを毎回しないよう、プロセス内でキャッシュする。
 func SharedDir(io Io) string {
 	base := io.ProjectDir()
 	if base == "" {
@@ -111,7 +114,7 @@ func SharedDir(io Io) string {
 // computeSharedDir は SharedDir の本体（キャッシュ無し）。
 func computeSharedDir(io Io, base, home string) string {
 	if home == "" {
-		return Join(GateStatusDir(io), "shared")
+		return Join(PickConfigDir(ClaudeConfigDirs, base, io.Exists), ".gate-status", "shared")
 	}
 	ask := func(args ...string) (string, bool) {
 		argv := append([]string{"git", "-C", base, "rev-parse"}, args...)
@@ -144,7 +147,7 @@ func computeSharedDir(io Io, base, home string) string {
 	if label == "" {
 		label = "project"
 	}
-	return Join(io.HomeConfigDir(), ".gate-status", "shared", label+"-"+HashKey(anchor))
+	return Join(PickConfigDir(ClaudeConfigDirs, home, io.Exists), ".gate-status", "shared", label+"-"+HashKey(anchor))
 }
 
 // SharedHooks は RunShared の任意の指定。Serial は直列化の単位（省略時は key）。OnWait は待機側になったとき（最初の 1 回）に呼ばれる。
@@ -256,7 +259,7 @@ func mkdirAtomic(io Io, dir, path string) bool {
 func (r *sharedRun) mkdirAtomic(path string) bool { return mkdirAtomic(r.io, r.dir, path) }
 
 // lead は排他ロック（と同時実行枠）を持った状態で実行し、結果を書いてから全部のロックを外す。
-func (r *sharedRun) lead(slot string) SharedOutcome {
+func (r *sharedRun) lead(slot slotLease) SharedOutcome {
 	io := r.io
 	resultFile := resultOf(r.ownLock)
 	defer releaseSlot(io, slot)
@@ -268,9 +271,7 @@ func (r *sharedRun) lead(slot string) SharedOutcome {
 	io.RemoveFiles([]string{resultFile})
 	defer io.RemoveTree(r.ownLock)
 	pidFiles := []string{Join(r.serialLock, "pid"), Join(r.ownLock, "pid")}
-	if slot != "" {
-		pidFiles = append(pidFiles, Join(slot, "pid"))
-	}
+	pidFiles = append(pidFiles, slot.pidFiles()...)
 	outcome := r.execute(pidFiles, r.mine)
 	_ = io.WriteFile(resultFile, JSONStringify(OMap{
 		{"key", r.key}, {"files", r.mine}, {"out", outcome.Out}, {"ok", outcome.Ok}, {"timedOut", outcome.TimedOut}, {"logpath", outcome.Logpath},
@@ -286,7 +287,9 @@ func (r *sharedRun) lead(slot string) SharedOutcome {
 // 同じコマンドをエージェントの数だけ順に走らせる代わりに、溜まった分を 1 回で済ませるため。
 // 置いた分は RunShared を抜けるときに自分で消す（実行側に消されていればそれでよい）。
 
-const requestStaleMs = maxWaitMs + graceMs // これより古い置き分は、落ちた待ち側の残骸とみなす
+// requestStaleMs より古い置き分は、落ちた待ち側の残骸とみなす。待ちは相手の実行が終わるまで続くので、max_timeout の最大を
+// 前提にする（待つ側と設定の違うプロセスが読むことがある）。
+const requestStaleMs = MaxTimeoutLimit*1000 + graceMs
 
 // postRequest は自分の対象ファイル一覧を queue に置く（1 回だけ。一覧が空なら置かない: 空の一覧は何にでも含まれる）。
 func (r *sharedRun) postRequest() {
@@ -361,35 +364,92 @@ const slotWaitMs = 5000 // 枠が空くのを 1 回に待つ長さ。超えた�
 
 func slotPath(dir string, i int) string { return Join(dir, "slot."+strconv.Itoa(i)) }
 
-// takeSlot は空いている枠を 1 つ取る。死んだ枠は片付けて取り直す。取れなければ ""。枠数が 0 以下（無制限）なら ("", true)。
-func takeSlot(io Io, dir string, maxParallel, timeoutMs int64) (string, bool) {
+// slotLease は取った同時実行枠。token はその取得に固有の値で info.json に書く。期限が過ぎて別の実行に枠を奪われた後に、
+// 相手の枠を消したり pid を上書きしたりしないため。ゼロ値は「枠なし」。
+type slotLease struct{ path, token string }
+
+// pidFiles はコマンドの PID を書かせるファイル（枠なしなら nil）。
+func (l slotLease) pidFiles() []string {
+	if l.path == "" {
+		return nil
+	}
+	return []string{Join(l.path, "pid")}
+}
+
+// owns は枠がまだ自分のものか（info.json の token が自分の値のまま）。
+func (l slotLease) owns(io Io) bool {
+	if l.path == "" {
+		return false
+	}
+	text, ok := io.ReadFile(Join(l.path, "info.json"))
+	if !ok {
+		return false
+	}
+	var info struct {
+		Token string `json:"token"`
+	}
+	return json.Unmarshal([]byte(text), &info) == nil && info.Token == l.token
+}
+
+// HoldsSlot は実行側に渡した pidFiles に同時実行枠の分（slot.<i>/pid）が含まれるか。含まれれば、そのコマンドは枠を持って走る。
+func HoldsSlot(pidFiles []string) bool {
+	for _, f := range pidFiles {
+		if strings.HasPrefix(Basename(Dirname(f)), "slot.") {
+			return true
+		}
+	}
+	return false
+}
+
+func claimSlot(io Io, dir, slot string, timeoutMs int64) (slotLease, bool) {
+	if !mkdirAtomic(io, dir, slot) {
+		return slotLease{}, false
+	}
+	lease := slotLease{path: slot, token: rand.Text()}
+	_ = io.WriteFile(Join(slot, "info.json"), JSONStringify(OMap{{"started", io.Now()}, {"timeoutMs", timeoutMs}, {"token", lease.token}}))
+	return lease, true
+}
+
+// canMakeDir は共有ディレクトリにディレクトリを作れるか。
+func canMakeDir(io Io, dir string) bool {
+	probe := Join(dir, "probe."+rand.Text())
+	if !mkdirAtomic(io, dir, probe) {
+		return false
+	}
+	io.RemoveTree(probe)
+	return true
+}
+
+// takeSlot は空いている枠を 1 つ取る。死んだ枠は片付けて取り直す。取れなければ false。
+// 枠数が 0 以下（無制限）か、枠を作れないときは、枠なし（ゼロ値）で true。
+func takeSlot(io Io, dir string, maxParallel, timeoutMs int64) (slotLease, bool) {
 	if maxParallel <= 0 {
-		return "", true
+		return slotLease{}, true
 	}
 	for i := range int(maxParallel) {
 		slot := slotPath(dir, i)
-		if mkdirAtomic(io, dir, slot) {
-			_ = io.WriteFile(Join(slot, "info.json"), JSONStringify(OMap{{"started", io.Now()}, {"timeoutMs", timeoutMs}}))
-			return slot, true
+		if lease, ok := claimSlot(io, dir, slot, timeoutMs); ok {
+			return lease, true
 		}
 		if !io.Exists(slot) {
-			return "", true // 枠を作れない（共有ディレクトリに書けないなど）。上限なしで走らせる
+			return slotLease{}, true // 枠を作れない（共有ディレクトリに書けないなど）。上限なしで走らせる
 		}
 		info, hasInfo := (&sharedRun{io: io}).readInfo(slot)
 		if (&sharedRun{io: io}).remainingMs(slot, info, hasInfo) <= 0 {
 			io.RemoveTree(slot)
-			if mkdirAtomic(io, dir, slot) {
-				_ = io.WriteFile(Join(slot, "info.json"), JSONStringify(OMap{{"started", io.Now()}, {"timeoutMs", timeoutMs}}))
-				return slot, true
+			if lease, ok := claimSlot(io, dir, slot, timeoutMs); ok {
+				return lease, true
 			}
 		}
 	}
-	return "", false
+	// 書けない場所（サンドボックスの中など）では、他の実行の枠が空いても取れず、死んだ枠も片付けられないので待たない。
+	return slotLease{}, !canMakeDir(io, dir)
 }
 
-func releaseSlot(io Io, slot string) {
-	if slot != "" {
-		io.RemoveTree(slot)
+// releaseSlot は枠を返す。奪われて他の実行のものになっていれば何もしない。
+func releaseSlot(io Io, lease slotLease) {
+	if lease.owns(io) {
+		io.RemoveTree(lease.path)
 	}
 }
 
@@ -405,19 +465,24 @@ func waitSlot(io Io, dir string, maxParallel int64) {
 
 // RunWithSlot は共有も直列化もしない実行を、同時実行枠だけ取って走らせる（share: false 用）。
 func RunWithSlot(io Io, maxParallel int, timeoutMs int64, execute func(pidFiles []string) SharedOutcome) SharedOutcome {
+	return runWithLease(io, maxParallel, timeoutMs, nil, func(lease slotLease) SharedOutcome { return execute(lease.pidFiles()) })
+}
+
+// runWithLease は RunWithSlot の本体。onWait（nil 可）は枠が空くのを待ち始めるとき（最初の 1 回）に呼ばれる。
+func runWithLease(io Io, maxParallel int, timeoutMs int64, onWait func(), execute func(lease slotLease) SharedOutcome) SharedOutcome {
 	if maxParallel <= 0 {
-		return execute(nil)
+		return execute(slotLease{})
 	}
 	dir := SharedDir(io)
 	for {
-		slot, ok := takeSlot(io, dir, int64(maxParallel), timeoutMs)
+		lease, ok := takeSlot(io, dir, int64(maxParallel), timeoutMs)
 		if ok {
-			defer releaseSlot(io, slot)
-			var pidFiles []string
-			if slot != "" {
-				pidFiles = []string{Join(slot, "pid")}
-			}
-			return execute(pidFiles)
+			defer releaseSlot(io, lease)
+			return execute(lease)
+		}
+		if onWait != nil {
+			onWait()
+			onWait = nil
 		}
 		waitSlot(io, dir, int64(maxParallel))
 	}

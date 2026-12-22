@@ -8,12 +8,21 @@ import (
 	"strings"
 )
 
-// gateTimeoutMs は timeout 秒を Io.Run に渡すミリ秒にする: Math.min(Math.round(timeout * 1000), MAX_TIMEOUT_MS)。
-func gateTimeoutMs(timeout float64) int64 {
-	if math.IsNaN(timeout) {
-		return gateMaxTimeoutMs
+// timeoutLimit はコマンド 1 本の実行時間の上限（秒）。
+func (g *Gate) timeoutLimit() float64 {
+	if g.maxTimeout <= 0 {
+		return DefaultMaxTimeout
 	}
-	return int64(math.Min(math.Floor(timeout*1000+0.5), gateMaxTimeoutMs))
+	return g.maxTimeout
+}
+
+// timeoutMsOf は timeout 秒を max_timeout で切り詰めて、Io.Run に渡すミリ秒にする。
+func (g *Gate) timeoutMsOf(timeout float64) int64 {
+	limit := math.Floor(g.timeoutLimit()*1000 + 0.5)
+	if math.IsNaN(timeout) {
+		return int64(limit)
+	}
+	return int64(math.Min(math.Floor(timeout*1000+0.5), limit))
 }
 
 func (g *Gate) newLogPath(name, cmd string) string {
@@ -46,11 +55,14 @@ func (g *Gate) RunCmd(cmd, cwd string, timeout float64, name string, extraEnv Ga
 	for k, v := range extraEnv {
 		env[k] = v
 	}
-	timeoutMs := max(gateTimeoutMs(timeout), 1)
+	if HoldsSlot(pidFiles) {
+		env[envInExec] = "1"
+	}
+	timeoutMs := max(g.timeoutMsOf(timeout), 1)
 	r := g.Io.Run([]string{"sh", "-c", deathWatch() + writePid.String() + "exec 2>&1; " + cmd}, RunOptions{Cwd: cwd, Env: env, TimeoutMs: timeoutMs, DieWithParent: true})
 	// エンジンの process.run はタイムアウトを「起動できなかった」と同じ拒否で返すので、経過時間で見分ける。
 	elapsed := g.Io.Now() - started
-	timedOut := r.TimedOut || (r.Error != "" && float64(elapsed) >= math.Min(timeout*1000, gateMaxTimeoutMs)-1000)
+	timedOut := r.TimedOut || (r.Error != "" && float64(elapsed) >= math.Min(timeout, g.timeoutLimit())*1000-1000)
 	out := r.Stdout + r.Stderr
 	if r.Error != "" && !timedOut {
 		if out != "" && !strings.HasSuffix(out, "\n") {
@@ -67,7 +79,7 @@ func (g *Gate) RunCmd(cmd, cwd string, timeout float64, name string, extraEnv Ga
 // 共有せず従来どおり自分で実行する。onWait は待機側になったときに呼ばれる。
 func (g *Gate) runCmdShared(cmd, cwd string, timeout float64, name string, extraEnv GateEnv, scope ExecScope, onWait func()) SharedOutcome {
 	if !scope.shareOn() {
-		return RunWithSlot(g.Io, g.maxParallel, gateTimeoutMs(timeout), func(pidFiles []string) SharedOutcome {
+		return RunWithSlot(g.Io, g.slotLimit(), g.timeoutMsOf(timeout), func(pidFiles []string) SharedOutcome {
 			return g.RunCmd(cmd, cwd, timeout, name, extraEnv, pidFiles)
 		})
 	}
@@ -83,7 +95,7 @@ func (g *Gate) runCmdShared(cmd, cwd string, timeout float64, name string, extra
 		g.Io,
 		key,
 		ShareFiles(env, scope.filesOn()),
-		gateTimeoutMs(timeout),
+		g.timeoutMsOf(timeout),
 		func(pidFiles []string, files []string) SharedOutcome {
 			// 実行側になったときの対象ファイルは、待っている側の分をまとめた和集合（自分の分だけなら元のまま）。
 			runEnv := extraEnv
@@ -92,7 +104,7 @@ func (g *Gate) runCmdShared(cmd, cwd string, timeout float64, name string, extra
 			}
 			return g.RunCmd(cmd, cwd, timeout, name, runEnv, pidFiles)
 		},
-		SharedHooks{OnWait: onWait, Serial: SerialKey(name, cmd), MaxParallel: g.maxParallel},
+		SharedHooks{OnWait: onWait, Serial: SerialKey(name, cmd), MaxParallel: g.slotLimit()},
 	)
 	if !r.Shared {
 		return r.Outcome
@@ -116,8 +128,11 @@ type runningHandle struct {
 // done は完了時に呼ぶ（成否を渡すと ✓/✗ 付きで残る）。経過秒を更新するため、実行中は 1 秒ごとに描き直す。
 // 全エージェントの実行が終わったら帯は消え、その回の結果を 1 行にまとめてステータス行に残す。次のコマンドが
 // 走り始めたらそのステータス行を消す。
-func (g *Gate) showRunning(name, cmd string, started int64) runningHandle {
+func (g *Gate) showRunning(name, cmd string, started, timeoutMs int64) runningHandle {
 	entry := &RunningEntry{Name: name, Cmd: cmd, Started: started}
+	if timeoutMs > DefaultMaxTimeout*1000 {
+		entry.TimeoutMs = timeoutMs
+	}
 	g.uiMu.Lock()
 	defer g.uiMu.Unlock()
 	g.running = append(g.running, entry)
@@ -217,7 +232,7 @@ func (g *Gate) execOne(label, cmd, cwd string, timeout float64, mark, name strin
 		if registered != nil {
 			defer registered()
 		}
-		return g.showRunning(name, cmd, started)
+		return g.showRunning(name, cmd, started, g.timeoutMsOf(timeout))
 	}()
 	var ran SharedOutcome
 	passed := false

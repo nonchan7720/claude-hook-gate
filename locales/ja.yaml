@@ -235,3 +235,6 @@ hookList:
   agentLaunchGuard: "サブエージェントへ指示を送る前に本文を見せて確認する"
   autoCount: "違反したら count を自動で 1 上げる"
   language: "メッセージの言語"
+
+exec:
+  waiting: "[gate] 待機中: {{name}}"

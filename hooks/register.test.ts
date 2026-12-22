@@ -473,3 +473,50 @@ test('PostToolUse(Agent): 終わったサブエージェントの SubagentStop �
   expect(String(r.additionalContext)).toContain('chk')
   expect(Object.keys(files).some((f) => f.includes('subagent_report.'))).toBe(false)
 })
+
+// max_timeout を上げて 600 秒超の timeout を持つ check を予約し、process.spawn を差し替える。fire が真なら $.clock.after は
+// その場で時間が経ったことになり、偽なら経たない。
+const setupLong = (
+  // biome-ignore lint/suspicious/noExplicitAny: setup と同じ
+  on: any,
+  fire: boolean,
+) => {
+  const files: Files = {
+    '/proj/.claude/gate.yaml': JSON.stringify({
+      policy: false,
+      max_timeout: 1800,
+      rules: [{ match: '**/*.py', run: ['true'], run_checks: ['c'] }],
+      consistency_checks: [{ name: 'c', run: [{ cmd: 'long-check', timeout: 1500 }] }],
+    }),
+    '/proj/.claude/.gate-status/gate_pending_checks.sess-1.json': JSON.stringify({ '/proj': { c: ['x.py'] } }),
+  }
+  const { runs } = setup(on, files)
+  const spawned: string[][] = []
+  const delays: number[] = []
+  on('clock.after', (_$: unknown, e: { ms: number }) => {
+    delays.push(e.ms)
+    return fire ? { value: undefined } : new Promise(() => {})
+  })
+  on('process.spawn', async function* (_$: unknown, e: { argv: string[] }) {
+    spawned.push([...e.argv])
+    yield { stream: 'stdout' as const, text: 'boom\n' }
+    return { value: { code: 3, signal: null } }
+  })
+  return { runs, spawned, delays }
+}
+
+test('Stop: timeout が 600 秒を超えるコマンドは process.run ではなく process.spawn で走り、終了コードと出力が返る', async ($, on) => {
+  const { runs, spawned, delays } = setupLong(on, false)
+  const r = await $.classic.Stop({ session_id: 'sess-1', stop_hook_active: false })
+  expect(spawned.length).toBe(1)
+  expect(delays).toEqual([1_500_000])
+  expect(runs.some((a) => a[0] === 'sh' && a.join(' ').includes('long-check'))).toBe(false)
+  expect(JSON.stringify(r)).toContain('boom')
+})
+
+test('Stop: 600 秒超のコマンドは timeout を過ぎると打ち切られ、タイムアウトとして返る', async ($, on) => {
+  const { spawned } = setupLong(on, true)
+  const r = await $.classic.Stop({ session_id: 'sess-1', stop_hook_active: false })
+  expect(spawned.length).toBeLessThanOrEqual(1)
+  expect(JSON.stringify(r)).toContain('タイムアウト（1500秒）')
+})

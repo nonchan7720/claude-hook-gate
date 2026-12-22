@@ -56,6 +56,7 @@ package hookgate
 //              checks フェーズでは停止をブロック。各要素は文字列、{cmd, name, timeout} 形式、
 //              または {parallel: [...]} 形式。timeout はそのコマンドのタイムアウト秒数（省略時 300 秒）。
 //              超過したら強制終了して失敗扱い。rule / consistency_check レベルの timeout: はデフォルト値になる。
+//              どの timeout: もトップレベルの max_timeout で切り詰める。
 //              name はログファイル名に使う識別名（省略時は cmd から生成）。share: false を書くと、他のエージェントが
 //              同じキー（root・cwd・cmd・渡す環境変数。エージェント識別用の変数と CLAUDE_GATE_FILES は除く）を
 //              実行中でも待たずに自分で実行する（既定は共有: 進行中の実行があれば起動せず完了を待って同じ結果を
@@ -73,6 +74,11 @@ package hookgate
 //              を 1 つ取り、空いていなければ空くのを待つ。共有の結果を受け取るだけなら枠は要らない。parallel の中の
 //              コマンドや share: false のコマンドにも効く。重いコマンドをエージェントの数だけ同時に走らせて CPU を取り合い、
 //              全員が何倍も遅くなる（タイムアウトする）のを防ぐため。
+// max_timeout: トップレベル。コマンド 1 本の timeout: の上限（秒。既定 600、最大 3600。超える値は 3600、0 以下や数値でない値は
+//              既定値）。600 秒を超えて走らせるには timeout: も長くする。session_start の timeout: にも効く。例:
+//                max_timeout: 1800
+//                rules: [{match: "**/*.py", run: [{cmd: pytest, timeout: 1500}]}]
+//              settings hook（バイナリ）の経路では、hook 全体（枠待ちと全コマンドの合計）が 3600 秒で打ち切られる。
 // CLAUDE_GATE_FILES:
 //              run / consistency_checks の各コマンドには、そのとき対象になっているファイルのルート相対
 //              パスが環境変数 CLAUDE_GATE_FILES で渡る。値は shlex 引用済み・重複排除・昇順で、空白区切りの
@@ -139,6 +145,13 @@ import (
 
 // gate の定数（TS の export const と同じ名前）。
 const (
+	// DefaultMaxTimeout は max_timeout の既定値（秒）。
+	DefaultMaxTimeout = 600
+	// MaxTimeoutLimit は max_timeout に設定できる最大（秒。hooks/hooks.json の timeout と同じ）。
+	MaxTimeoutLimit = 3600
+)
+
+const (
 	MAX_ATTEMPTS    = 5
 	DEFAULT_TIMEOUT = 300 // 秒。rule / consistency_check の timeout: で上書き可
 	// DEFAULT_MAX_PARALLEL はプロジェクト全体（全エージェント・全 worktree）で同時に走らせる gate コマンドの数の既定値。
@@ -152,12 +165,11 @@ const (
 	FILES_ENV_KEY = "CLAUDE_GATE_FILES"
 
 	gatePrincipal      = `Gate::Agent::"gate"`
-	gateStatusCmdMax   = 100     // 文字。1 行ログに載せるコマンドの最大長
-	gateFailTailLines  = 20      // 失敗コマンド1本あたりに載せる出力の末尾行数
-	gateFailTailChars  = 2000    // 失敗コマンド1本あたりに載せる出力の末尾の最大文字数（長い行が並ぶ出力向け）
-	gateFailDetailMax  = 12000   // 失敗詳細全体の最大文字数
-	gateUnmatchedShown = 5       // どのルールにもマッチしなかったファイルを 1 行に列挙する最大数
-	gateMaxTimeoutMs   = 600_000 // $.process.run の上限（10 分）
+	gateStatusCmdMax   = 100   // 文字。1 行ログに載せるコマンドの最大長
+	gateFailTailLines  = 20    // 失敗コマンド1本あたりに載せる出力の末尾行数
+	gateFailTailChars  = 2000  // 失敗コマンド1本あたりに載せる出力の末尾の最大文字数（長い行が並ぶ出力向け）
+	gateFailDetailMax  = 12000 // 失敗詳細全体の最大文字数
+	gateUnmatchedShown = 5     // どのルールにもマッチしなかったファイルを 1 行に列挙する最大数
 )
 
 var gateDogwoodFallbacks = []string{"~/.cargo/bin/dogwood", "~/.local/share/mise/shims/dogwood"}
@@ -778,6 +790,8 @@ type Gate struct {
 	runningOwner string
 	// maxParallel は同時実行枠の数（gate.yaml の max_parallel。LoadAction が設定する。0 は無制限）。
 	maxParallel int
+	// maxTimeout はコマンド 1 本の実行時間の上限（秒。gate.yaml の max_timeout。LoadAction が設定する）。
+	maxTimeout float64
 	// ranThisRun はこの Gate が実行した（または共有で結果を受け取った）コマンドの (root, cwd, cmd) キー。同じ回で控えを二重に走らせないために使う。
 	ranThisRun map[string]bool
 	// executedLabels はこの Gate が実際に実行した（または共有で結果を受け取った）コマンドの表示名。成功報告に使う。
@@ -840,6 +854,7 @@ func NewGate(io Io, opts GateOptions) *Gate {
 		StateDir:            stateDir,
 		runningOwner:        stateID + "." + randomOwnerSuffix(),
 		maxParallel:         DEFAULT_MAX_PARALLEL,
+		maxTimeout:          DefaultMaxTimeout,
 		Changed:             Join(stateDir, "changed_files."+stateID+".txt"),
 		Count:               Join(stateDir, "gate_attempts."+stateID+".txt"),
 		Sidecar:             Join(stateDir, "gate_passed."+stateID+".txt"),          // rule通過・checks確認待ち
@@ -1310,8 +1325,18 @@ func (g *Gate) LoadAction(path string) Dict {
 	d, _ := AsDict(v)
 	if path == g.Action {
 		g.maxParallel = MaxParallelOf(d)
+		g.maxTimeout = MaxTimeoutOf(d)
 	}
 	return d
+}
+
+// slotLimit はこの Gate が使う同時実行枠の数。外側（exec か gate のコマンド）が枠を持っている中で走るときは、
+// 自分の枠を待ち合わないよう 0（枠を使わない）。
+func (g *Gate) slotLimit() int {
+	if g.Io.Env().FeedbackGateInExec != "" {
+		return 0
+	}
+	return g.maxParallel
 }
 
 // MaxParallelOf は gate.yaml の max_parallel（同時実行枠の数）。省略時は DEFAULT_MAX_PARALLEL、false か 0 以下は無制限（0）。
@@ -1329,6 +1354,16 @@ func MaxParallelOf(cfg Dict) int {
 		return DEFAULT_MAX_PARALLEL
 	}
 	return max(0, int(f))
+}
+
+// MaxTimeoutOf は gate.yaml の max_timeout（コマンド 1 本の実行時間の上限、秒）。省略時・数値でない値・0 以下は
+// DefaultMaxTimeout、MaxTimeoutLimit を超える値は MaxTimeoutLimit。
+func MaxTimeoutOf(cfg Dict) float64 {
+	f, ok := numberOf(cfg["max_timeout"])
+	if !ok || math.IsNaN(f) || math.IsInf(f, 0) || f <= 0 {
+		return DefaultMaxTimeout
+	}
+	return math.Min(f, MaxTimeoutLimit)
 }
 
 func gateIsDir(io Io, path string) bool {

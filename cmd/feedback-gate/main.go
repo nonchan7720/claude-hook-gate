@@ -4,6 +4,7 @@
 //	feedback-gate codex  <Event>   Codex plugin hook
 //	feedback-gate codex  install-hooks [...]   copy the Codex hooks into a hooks.json Codex reads (see internal/hookgate/codex_install_hooks.go)
 //	feedback-gate <claude|codex> hook-list [--no-open]   write the hook list page and open it in a browser (see internal/hookgate/hook_list.go)
+//	feedback-gate exec [--name <name>] [--timeout <sec>] -- <command> [args...]   run a command inside a gate slot (max_parallel; see internal/hookgate/exec_cli.go)
 //	feedback-gate version          print the version
 package main
 
@@ -40,6 +41,9 @@ func run(args []string) int {
 				return hookgate.CodexInstallHooks(args[2:], hookgate.EnvironMap(), cwd, os.Stdout, os.Stderr)
 			}
 			return hookgate.CliMain(hookgate.CodexHost, args[1:], os.Stdin, os.Stdout, os.Stderr)
+		case "exec":
+			cwd, _ := os.Getwd()
+			return hookgate.ExecCli(args[1:], hookgate.EnvironMap(), cwd, os.Stdin, os.Stdout, os.Stderr)
 		case "version":
 			if len(args) == 1 {
 				fmt.Println(version)
@@ -47,6 +51,6 @@ func run(args []string) int {
 			}
 		}
 	}
-	fmt.Fprintln(os.Stderr, "usage: feedback-gate <claude|codex> <Event> | feedback-gate <claude|codex> hook-list [--no-open] | feedback-gate codex install-hooks [...] | feedback-gate version")
+	fmt.Fprintln(os.Stderr, "usage: feedback-gate <claude|codex> <Event> | feedback-gate <claude|codex> hook-list [--no-open] | feedback-gate codex install-hooks [...] | feedback-gate exec [--name <name>] [--timeout <sec>] -- <command> [args...] | feedback-gate version")
 	return 1
 }

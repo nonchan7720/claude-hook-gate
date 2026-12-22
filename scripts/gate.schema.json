@@ -19,6 +19,11 @@
       "default": 2,
       "description": "プロジェクト全体（全エージェント・全 worktree）で同時に走らせる gate コマンドの数の上限。実行側になるエージェントは先に枠（~/.claude/.gate-status/shared/<project_id>/slot.<i>/）を 1 つ取り、空いていなければ空くのを待つ。共有の結果を受け取るだけなら枠は要らない。parallel の中のコマンドや share: false のコマンドにも効く。false で無制限。省略時は 2。重いコマンドをエージェントの数だけ同時に走らせて CPU を取り合い、全員が何倍も遅くなるのを防ぐ。"
     },
+    "max_timeout": {
+      "type": "number",
+      "default": 600,
+      "description": "コマンド 1 本の timeout の上限（秒）。rules / consistency_checks / session_start のすべてに効く。既定 600、最大 3600（超える値は 3600、0 以下は既定値）。600 秒を超えて走らせるには、コマンドの timeout も長くする。プロジェクトルートの gate.yaml の値を使う。"
+    },
     "report_success": {
       "type": "boolean",
       "default": true,
@@ -260,7 +265,7 @@
               "type": "integer",
               "minimum": 1,
               "default": 10,
-              "description": "タイムアウト秒数。省略時は 10 秒（起動を遅らせないため、他のコマンドの 300 秒より短い）。600 を超える値は 600 に切り詰められる（SessionStart の hook はフェーズ全体で最大 600 秒待つ）。超過するとプロセスグループごと強制終了され、失敗として stderr と systemMessage に通知される。"
+              "description": "タイムアウト秒数。省略時は 10 秒（起動を遅らせないため、他のコマンドの 300 秒より短い）。max_timeout（既定 600）を超える値は切り詰められる。超過するとプロセスグループごと強制終了され、失敗として stderr と systemMessage に通知される。"
             },
             "on": {
               "description": "このコマンドを走らせる SessionStart の source（startup / resume / clear / compact）。文字列または文字列の配列。省略時はすべての source。未知の値は一致しない。source は CLAUDE_SESSION_SOURCE としてコマンドに渡される。",

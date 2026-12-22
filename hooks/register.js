@@ -412,9 +412,19 @@ function splitRoot(projectDir, path) {
 }
 var rootLabel = (root, projectDir, rel) => root === projectDir ? rel : `${basename(root)}/${rel}`;
 
+// src/timeouts.ts
+var DEFAULT_MAX_TIMEOUT = 600;
+var MAX_TIMEOUT_LIMIT = 3600;
+function maxTimeoutOf(cfg) {
+  const v = cfg?.max_timeout;
+  if (typeof v !== "number" || !Number.isFinite(v) || v <= 0)
+    return DEFAULT_MAX_TIMEOUT;
+  return Math.min(v, MAX_TIMEOUT_LIMIT);
+}
+
 // src/running-registry.ts
-var MAX_RUN_MS = 600000;
-var STALE_MS = MAX_RUN_MS + 60000;
+var STALE_GRACE_MS = 60000;
+var lifeMsOf = (e) => e.waiting ? MAX_TIMEOUT_LIMIT * 1000 : Math.max(DEFAULT_MAX_TIMEOUT * 1000, Number(e.timeoutMs) || 0);
 var gateStatusDir = (io) => join(io.projectConfigDir, ".gate-status");
 var runningDir = (io) => join(gateStatusDir(io), "running");
 var ownerFile = (io, owner) => join(runningDir(io), `${owner}.json`);
@@ -430,7 +440,7 @@ function mergeRunning(texts, now) {
       continue;
     }
     const entries = (Array.isArray(parsed) ? parsed : []).filter(isDict);
-    if (entries.length === 0 || Math.max(...entries.map((e) => e.started)) < now - STALE_MS)
+    if (entries.length === 0 || Math.max(...entries.map((e) => e.started + lifeMsOf(e))) < now - STALE_GRACE_MS)
       continue;
     groups.push(entries);
   }
@@ -1520,6 +1530,65 @@ async function correctCommand(io, args) {
 
 // src/engine-io.ts
 var errorText2 = (e) => e instanceof Error ? e.message : String(e);
+var PROCESS_RUN_MAX_MS = 600000;
+var OUTPUT_MAX_BYTES = 4194304;
+var KILL_WAIT_SECONDS = "2.5";
+function headBytes(text, room) {
+  let used = 0;
+  let end = 0;
+  for (const ch of text) {
+    const c = ch.codePointAt(0) ?? 0;
+    const n = c < 128 ? 1 : c < 2048 ? 2 : c < 65536 ? 3 : 4;
+    if (used + n > room)
+      break;
+    used += n;
+    end += ch.length;
+  }
+  return [text.slice(0, end), used];
+}
+async function runSpawned($, argv, options, timeoutMs) {
+  let timedOut = false;
+  let timer;
+  try {
+    const stream = $.process.spawn({
+      argv,
+      ...options.cwd !== undefined ? { cwd: options.cwd } : {},
+      ...options.env !== undefined ? { env: options.env } : {},
+      ...options.stdin !== undefined ? { input: options.stdin } : {}
+    });
+    timer = $.clock.after(timeoutMs, () => {
+      timedOut = true;
+      stream.return(undefined).catch(() => {
+        return;
+      });
+    });
+    const out = { stdout: "", stderr: "" };
+    const room = { stdout: OUTPUT_MAX_BYTES, stderr: OUTPUT_MAX_BYTES };
+    for (;; ) {
+      const r = await stream.next();
+      if (timedOut)
+        break;
+      if (r.done) {
+        if (!r.value)
+          return { exitCode: 1, stdout: "", stderr: "", timedOut: false, error: "aborted" };
+        return { exitCode: r.value.code ?? 1, ...out, timedOut: false };
+      }
+      const { stream: name, text } = r.value;
+      const [head, used] = headBytes(text, room[name]);
+      out[name] += head;
+      room[name] = head.length < text.length ? 0 : room[name] - used;
+    }
+  } catch (e) {
+    if (!timedOut)
+      return { exitCode: 1, stdout: "", stderr: "", timedOut: false, error: errorText2(e) };
+  } finally {
+    timer?.cancel();
+  }
+  await $.process.run(["sleep", KILL_WAIT_SECONDS]).catch(() => {
+    return;
+  });
+  return { exitCode: 1, stdout: "", stderr: "", timedOut: true };
+}
 async function readEnv($) {
   const [
     HOME,
@@ -1531,6 +1600,7 @@ async function readEnv($) {
     FEEDBACK_GATE_LANG,
     FEEDBACK_GATE_ASK_AGENT_TYPES,
     FEEDBACK_GATE_ALLOW_RECIPIENTS,
+    FEEDBACK_GATE_IN_EXEC,
     LC_ALL,
     LC_MESSAGES,
     LANG
@@ -1544,6 +1614,7 @@ async function readEnv($) {
     $.env.get("FEEDBACK_GATE_LANG"),
     $.env.get("FEEDBACK_GATE_ASK_AGENT_TYPES"),
     $.env.get("FEEDBACK_GATE_ALLOW_RECIPIENTS"),
+    $.env.get("FEEDBACK_GATE_IN_EXEC"),
     $.env.get("LC_ALL"),
     $.env.get("LC_MESSAGES"),
     $.env.get("LANG")
@@ -1558,6 +1629,7 @@ async function readEnv($) {
     FEEDBACK_GATE_LANG,
     FEEDBACK_GATE_ASK_AGENT_TYPES,
     FEEDBACK_GATE_ALLOW_RECIPIENTS,
+    FEEDBACK_GATE_IN_EXEC,
     LC_ALL,
     LC_MESSAGES,
     LANG
@@ -1580,6 +1652,8 @@ async function createIo($, options = {}) {
     }
   };
   const run = async (argv, options = {}) => {
+    if (options.timeoutMs !== undefined && options.timeoutMs > PROCESS_RUN_MAX_MS)
+      return runSpawned($, argv, options, options.timeoutMs);
     try {
       const r = await $.process.run(argv, {
         ...options.cwd !== undefined ? { cwd: options.cwd } : {},
@@ -2133,7 +2207,7 @@ function sharedDir(io) {
   }
   return cached;
 }
-var REQUEST_STALE_MS = MAX_WAIT_MS + GRACE_MS;
+var REQUEST_STALE_MS = MAX_TIMEOUT_LIMIT * 1000 + GRACE_MS;
 var SLOT_WAIT_MS = 5000;
 var mkdirAtomicIn = async (io, dir, path) => (await io.run(["sh", "-c", 'mkdir -p "$1" && mkdir "$2" && (set -C && : > "$2/.owner") 2>/dev/null', "sh", dir, path])).exitCode === 0;
 var readInfoOf = async (io, lock) => {
@@ -2169,6 +2243,14 @@ var remainingMsOf = async (io, lock, info) => {
   return info && now - started > GRACE_MS ? 0 : left;
 };
 var slotPath = (dir, i) => join(dir, `slot.${i}`);
+var holdsSlot = (pidFiles) => pidFiles.some((f) => basename(dirname(f)).startsWith("slot."));
+async function canMakeDir(io, dir) {
+  const probe = join(dir, `probe.${Math.random().toString(36).slice(2)}`);
+  if (!await mkdirAtomicIn(io, dir, probe))
+    return false;
+  await io.removeTree(probe);
+  return true;
+}
 async function takeSlot(io, dir, maxParallel, timeoutMs) {
   if (maxParallel <= 0)
     return { ok: true };
@@ -2190,7 +2272,7 @@ async function takeSlot(io, dir, maxParallel, timeoutMs) {
         return { slot, ok: true };
     }
   }
-  return { ok: false };
+  return { ok: !await canMakeDir(io, dir) };
 }
 var releaseSlot = async (io, slot) => {
   if (slot)
@@ -2434,7 +2516,6 @@ var FAIL_TAIL_LINES = 20;
 var FAIL_TAIL_CHARS = 2000;
 var FAIL_DETAIL_MAX = 12000;
 var UNMATCHED_SHOWN = 5;
-var MAX_TIMEOUT_MS = 600000;
 var DEFAULT_MAX_PARALLEL = 2;
 function maxParallelOf(cfg) {
   const v = cfg?.max_parallel;
@@ -2643,6 +2724,13 @@ class Gate {
   stopTicking;
   runningOwner;
   maxParallel = DEFAULT_MAX_PARALLEL;
+  maxTimeout = DEFAULT_MAX_TIMEOUT;
+  timeoutMsOf(timeout) {
+    return Math.min(Math.round(timeout * 1000), Math.round(this.maxTimeout * 1000));
+  }
+  get slotLimit() {
+    return this.io.env.FEEDBACK_GATE_IN_EXEC ? 0 : this.maxParallel;
+  }
   ranThisRun = new Set;
   executedLabels = [];
   constructor(io, opts = {}) {
@@ -2944,11 +3032,11 @@ class Gate {
     const writePid = pidFiles.map((f) => `{ echo $$ > ${shellQuote(f)}; } 2>/dev/null; `).join("");
     const r = await this.io.run(["sh", "-c", `${writePid}exec 2>&1; ${cmd}`], {
       cwd,
-      env: { ...this.baseEnv, ...extraEnv },
-      timeoutMs: Math.min(Math.round(timeout * 1000), MAX_TIMEOUT_MS)
+      env: { ...this.baseEnv, ...extraEnv, ...holdsSlot(pidFiles) ? { FEEDBACK_GATE_IN_EXEC: "1" } : {} },
+      timeoutMs: this.timeoutMsOf(timeout)
     });
     const elapsed = await this.io.now() - started;
-    const timedOut = r.timedOut || r.error !== undefined && elapsed >= Math.min(timeout * 1000, MAX_TIMEOUT_MS) - 1000;
+    const timedOut = r.timedOut || r.error !== undefined && elapsed >= Math.min(timeout, this.maxTimeout) * 1000 - 1000;
     let out = r.stdout + r.stderr;
     if (r.error !== undefined && !timedOut)
       out += `${out && !out.endsWith(`
@@ -2961,9 +3049,9 @@ class Gate {
     return { out, ok: r.exitCode === 0 && !timedOut && r.error === undefined, timedOut, logpath };
   }
   async runCmdShared(cmd, cwd, timeout, name, extraEnv, scope, onWait) {
-    const timeoutMs = Math.min(Math.round(timeout * 1000), MAX_TIMEOUT_MS);
+    const timeoutMs = this.timeoutMsOf(timeout);
     if (scope.share === false)
-      return runWithSlot(this.io, this.maxParallel, timeoutMs, (pidFiles) => this.runCmd(cmd, cwd, timeout, name, extraEnv, pidFiles));
+      return runWithSlot(this.io, this.slotLimit, timeoutMs, (pidFiles) => this.runCmd(cmd, cwd, timeout, name, extraEnv, pidFiles));
     const env = { ...this.baseEnv, ...extraEnv };
     const key = shareKey(scope.root, cwd, cmd, env);
     const r = await runShared(this.io, key, shareFiles(env, scope.files !== false), timeoutMs, (pidFiles, files) => {
@@ -2972,7 +3060,7 @@ class Gate {
     }, {
       onWait,
       serial: serialKey(name, cmd),
-      maxParallel: this.maxParallel
+      maxParallel: this.slotLimit
     });
     if (!r.shared)
       return r.outcome;
@@ -2986,14 +3074,14 @@ ${this.t("gate.sharedResult", { logpath: r.outcome.logpath })}
     });
     return { ...r.outcome, logpath };
   }
-  async showRunning(name, cmd, started) {
+  async showRunning(name, cmd, started, timeoutMs) {
     if (!this.io.redraw)
       return { waiting: async () => {
         return;
       }, done: async () => {
         return;
       } };
-    const entry = { name: name || undefined, cmd, started };
+    const entry = { name: name || undefined, cmd, started, ...timeoutMs > DEFAULT_MAX_TIMEOUT * 1000 ? { timeoutMs } : {} };
     this.running.push(entry);
     if (!this.stopTicking)
       this.stopTicking = this.io.every?.(1000, () => this.io.redraw?.());
@@ -3038,7 +3126,7 @@ ${this.t("gate.sharedResult", { logpath: r.outcome.logpath })}
     const title = name ? `${name}: ${cmd}` : cmd;
     const chunk = { lines: [`=== [gate] (${label})${mark} $ ${title} ===`] };
     const started = await this.io.now();
-    const progress = await this.showRunning(name, cmd, started);
+    const progress = await this.showRunning(name, cmd, started, this.timeoutMsOf(timeout));
     let ran;
     let passed = false;
     try {
@@ -3210,8 +3298,10 @@ ${details}` : "");
     if (text === undefined)
       throw new Error(this.t("gate.cannotReadYaml", { path }));
     const cfg = parseYaml(text);
-    if (path === this.action)
+    if (path === this.action) {
       this.maxParallel = maxParallelOf(cfg);
+      this.maxTimeout = maxTimeoutOf(cfg);
+    }
     return cfg;
   }
   noteUnmatchedFiles(rels, triggered) {
@@ -4899,9 +4989,7 @@ async function feedbackPostEdit(io, payload) {
 // src/gate-session-start.ts
 var SESSION_START_TIMEOUT = 10;
 var SESSION_START_MAX_CHARS = 8192;
-var SESSION_START_MAX_TIMEOUT = 600;
-var MAX_TIMEOUT_MS2 = SESSION_START_MAX_TIMEOUT * 1000;
-function parseItem(raw) {
+function parseItem(raw, maxTimeout = DEFAULT_MAX_TIMEOUT) {
   const d = isDict(raw) ? raw : { cmd: raw };
   if (typeof d.cmd !== "string" || d.cmd.trim() === "")
     return;
@@ -4911,7 +4999,7 @@ function parseItem(raw) {
   return {
     cmd: d.cmd,
     name: truthy(d.name) ? String(d.name) : slug(d.cmd),
-    timeout: truthy(d.timeout) && Number.isFinite(t) && t > 0 ? Math.min(t, SESSION_START_MAX_TIMEOUT) : SESSION_START_TIMEOUT,
+    timeout: Math.min(truthy(d.timeout) && Number.isFinite(t) && t > 0 ? t : SESSION_START_TIMEOUT, maxTimeout),
     on,
     background: d.background === true
   };
@@ -4938,12 +5026,16 @@ async function runForeground(gate, item, env) {
   await io.writeFile(logpath, header).catch(() => {
     return;
   });
-  const timeoutMs = Math.min(Math.round(item.timeout * 1000), MAX_TIMEOUT_MS2);
+  const timeoutMs = gate.timeoutMsOf(item.timeout);
   const started = await io.now();
   let code = 1;
-  const r = await runWithSlot(io, gate.maxParallel, timeoutMs, async (pidFiles) => {
+  const r = await runWithSlot(io, gate.slotLimit, timeoutMs, async (pidFiles) => {
     const writePid = pidFiles.map((f) => `{ echo $$ > ${shellQuote(f)}; } 2>/dev/null; `).join("");
-    const run = await io.run(["sh", "-c", `${writePid}${item.cmd}`], { cwd: gate.projectDir, env, timeoutMs });
+    const run = await io.run(["sh", "-c", `${writePid}${item.cmd}`], {
+      cwd: gate.projectDir,
+      env: holdsSlot(pidFiles) ? { ...env, FEEDBACK_GATE_IN_EXEC: "1" } : env,
+      timeoutMs
+    });
     const elapsed = await io.now() - started;
     const timedOut = run.timedOut || run.error !== undefined && elapsed >= timeoutMs - 1000;
     const out = run.stdout + (run.error !== undefined && !timedOut ? `${run.error}
@@ -4992,7 +5084,7 @@ async function sessionStartGate(io, payload) {
   const cfg = await gate.loadAction(path).catch(() => null);
   const raw = isDict(cfg) && Array.isArray(cfg.session_start) ? cfg.session_start : [];
   const source = jqStr(payload.source);
-  const items = raw.map(parseItem).filter((i) => i !== undefined && (i.on === undefined || i.on.includes(source)));
+  const items = raw.map((r) => parseItem(r, gate.maxTimeout)).filter((i) => i !== undefined && (i.on === undefined || i.on.includes(source)));
   if (items.length === 0)
     return ok();
   const env = { ...gate.baseEnv, CLAUDE_GATE_FILES: "", CLAUDE_SESSION_SOURCE: source };

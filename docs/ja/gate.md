@@ -31,6 +31,24 @@ sequenceDiagram
 
 コマンドには、対象ファイルが環境変数 `CLAUDE_GATE_FILES` で渡ります（例: `rubocop $CLAUDE_GATE_FILES`）。既定のタイムアウトは 300 秒です。
 
+## 600 秒を超えるタイムアウト（max_timeout）
+
+`timeout:` はコマンド 1 本を走らせてよい時間です（既定 300 秒、`session_start` は 10 秒）。トップレベルの `max_timeout`（秒）は、すべての `timeout:` の上限です。既定は 600、最大は 3600 です。3600 を超える値は 3600 に切り詰め、0 以下や数値でない値は既定値になります。600 秒を超えて走らせるには、両方を上げます。
+
+```yaml
+max_timeout: 1800        # コマンド 1 本の上限（既定 600、最大 3600）
+rules:
+  - match: "**/*.py"
+    run:
+      - cmd: "pytest"
+        timeout: 1500    # このコマンドの制限（書かなければ 300 のまま）
+      - "ruff check ."   # 300
+```
+
+- `max_parallel` と同じく、プロジェクトルートの `gate.yaml` の値を使います（worktree 側の値は使いません）。
+- hook をバイナリで走らせる経路（`hooks/hooks.json`）では、枠待ちと全コマンドを合わせた hook 全体が 3600 秒で打ち切られます。
+- Codex の hook の `timeout` は 600 秒のままなので、Codex では `max_timeout` に関係なくそこで打ち切られます。
+
 ## 失敗したとき
 
 - **編集直後（`rules`）。** 失敗しても何もブロックしません。変更の途中ではチェックが落ちるのが普通のこともあるので、Claude への情報（`additionalContext`）として返すだけです。失敗したファイルは控えられ、停止時にそのルールを最新の内容で再実行します。まだ失敗なら停止をブロックします。lint の失敗を直さずに終えることはできません。
@@ -66,7 +84,7 @@ Claude はこれを受けて完了を報告して止まります。止めたい�
 session_start:
   - name: depgraph
     cmd: "command -v depgraph >/dev/null || exit 0; depgraph hook session-start --format text"
-    timeout: 10                             # 秒。既定 10、上限 600
+    timeout: 10                             # 秒。既定 10、上限 max_timeout（600）
     on: [startup, resume, clear, compact]   # 省略時はすべて
     background: false                       # true なら起動するだけで待たない
 ```
@@ -134,6 +152,8 @@ stop_review:
 | 複数のエージェントが同じ `name` を待っている | 対象ファイルをまとめて 1 回だけ実行し、全員がその結果を受け取る |
 
 - 同時に走るゲートのコマンド数は、プロジェクト全体で `max_parallel`（既定 2）までです。同じリポジトリの別の worktree も含みます。
+- Claude Code、Codex、[`exec`](#外部のコマンドも同時実行枠に入れるfeedback-gate-exec) は同じ枠を取り合います。枠の場所は `~/.claude/.gate-status/shared/<project_id>/` です（`~/.agents` しか無いときは `~/.agents/...`）。
+- `.claude/gate.yaml` と `.agents/gate.yaml` の `max_parallel` が違う場合は、それぞれが自分の設定の数を使います（Claude Code と `exec` は `.claude/` を、Codex は `.agents/` を先に読みます）。自分の数の分の枠しか見ないので、合計は大きい方の数まで増えることがあります。
 - まとめて実行した場合、他のエージェントのファイルでの失敗も、受け取った全員の失敗になります。
 - 完了済みの結果は使い回しません。まとめるのは重なった実行だけです。
 
@@ -149,3 +169,59 @@ rules:
 
 - `files: false`: ファイル一覧に関係なく全体を走らせるコマンドに付けます。対象ファイルが違っても共有します。
 - `share: false`: 共有も待ち合わせもせず、常にすぐ自分で実行します。
+
+## 外部のコマンドも同時実行枠に入れる（feedback-gate exec）
+
+git の `pre-push` hook（lefthook など）で走る lint やテストは、ゲートのコマンドと CPU を取り合います。`exec` を使うと、任意のコマンドを同じ `max_parallel` の枠に入れて走らせられます。
+
+```bash
+feedback-gate exec [--name <name>] [--timeout <秒>] -- <command> [args...]
+```
+
+| オプション | 意味 |
+| --- | --- |
+| `--name <name>` | 待機中の表示に使う名前（省略時はコマンドライン） |
+| `--timeout <秒>` | 枠の貸出期限（既定 1800）。枠を取ってから数え、ゲートの `max_timeout` では切り詰めません。**コマンドは止めません**。過ぎると、コマンドが走ったまま他の実行に枠を奪われることがあります |
+
+lefthook での例:
+
+```yaml
+pre-push:
+  parallel: true
+  jobs:
+    - name: ts-lint
+      run: feedback-gate exec --name ts-lint -- pnpm lint
+    - name: go-test
+      run: feedback-gate exec --name go-test -- go test ./...
+```
+
+- 枠が空くまで待ってからコマンドを起動します。待っている間は、標準エラーに 1 行だけ `[gate] 待機中: <name>` と出します。
+- 標準入出力はそのまま通し、終了コードはコマンドのものを返します（シグナルで終了したときは 128 + シグナル番号）。
+- 枠を使えないとき（`gate.yaml` が無い・読めない、`max_parallel: false`、共有ディレクトリに書けない）は、待たずにそのまま実行します。Codex がサンドボックスの中で実行するコマンドは `~/.claude` に書けないので、そこでの `exec` は数に入りません。Codex の hook はサンドボックスの外で動くので、Codex のゲートは数に入ります。
+- Windows では、`exec` の同時実行数の制限は効かない見込みです（枠の判定は Linux と macOS 向けで、Windows では試していません）。
+- `gate.yaml` は `CLAUDE_PROJECT_DIR`、無ければ現在のディレクトリから探します。親ディレクトリはたどらないので、worktree のルートで実行してください（git hook はルートで始まります）。
+- `exec` の入れ子では、内側は枠を取りません（外側が `FEEDBACK_GATE_IN_EXEC=1` を渡します）。
+- ゲートとの入れ子も同じです。枠を持って走るゲートのコマンドには `FEEDBACK_GATE_IN_EXEC=1` が渡るので、その中の `exec`（`lefthook run pre-push` を経由するなど）は枠を取りません。`exec` の中で走るゲートも枠を取りません。
+- SIGINT / SIGTERM / SIGHUP を受けると、コマンドに同じシグナルを転送し、終了を待って枠を返します。ただし `exec` が端末のフォアグラウンドにあるときは SIGINT を転送しません。Ctrl-C はコマンドにも直接届いていて、2 回目のシグナルで後片付けをせずに終了するツールがあるためです。無視されているシグナル（`nohup` の SIGHUP）は、無視されたままにします。SIGKILL で枠が残っても、コマンドが終わっていれば奪い直されます。
+- 期限が過ぎて他の実行が枠を取った場合、`exec` は終了時にその枠に触れません。
+- シェルから実行するときと同じく、`PATH` の相対の項目で見つかるコマンドも、shebang の無いスクリプト（`sh` で実行）も動きます。
+
+### バイナリの場所
+
+プラグインは `feedback-gate` を `PATH` に置きません。場所は `${FEEDBACK_GATE_CACHE_DIR:-${XDG_CACHE_HOME:-~/.cache}/feedback-gate}/<version>/feedback-gate` です。プラグインの無い環境（他の人、CI）でも同じ `lefthook.yml` が動くように、`scripts/gate-exec.sh` のような薄いラッパーをプロジェクトに置いてください。バイナリがあれば `exec` 経由で、無ければ直接実行します。
+
+```sh
+#!/bin/sh
+# 使い方: scripts/gate-exec.sh <name> <command> [args...]
+name=$1
+shift
+cache=${FEEDBACK_GATE_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/feedback-gate}
+bin=$(ls -d "$cache"/[0-9]*/feedback-gate 2>/dev/null | sort -V | tail -1)
+# exec の無い版やバイナリが無い場合は、この確認が失敗する（確認では枠を取らない）。
+if FEEDBACK_GATE_IN_EXEC=1 "$bin" exec -- true >/dev/null 2>&1; then
+  exec "$bin" exec --name "$name" -- "$@"
+fi
+exec "$@"
+```
+
+lefthook では `run: sh scripts/gate-exec.sh go-test go test ./...` のように書きます。

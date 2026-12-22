@@ -254,7 +254,7 @@ func HookListGateModel(cfg any, path, errMsg string) HookListGate {
 	// gate と同じ読み方（parseSessionStartItem）をする。gate が捨てる要素（cmd が無い・空・文字列でない）は出さない。
 	starts, _ := c["session_start"].([]any)
 	for _, raw := range starts {
-		item, ok := parseSessionStartItem(raw)
+		item, ok := parseSessionStartItem(raw, MaxTimeoutOf(c))
 		if !ok {
 			continue
 		}
@@ -268,7 +268,7 @@ func HookListGateModel(cfg any, path, errMsg string) HookListGate {
 		notes = append(notes, "timeout "+JSNumber(item.timeout)+"s")
 		g.SessionStart = append(g.SessionStart, HookListRunNode{Cmd: item.cmd, Name: item.name, Notes: notes})
 	}
-	for _, key := range []string{"max_parallel", "report_success", "policy"} {
+	for _, key := range []string{"max_parallel", "max_timeout", "report_success", "policy"} {
 		if v, ok := c[key]; ok && v != nil {
 			g.Settings = append(g.Settings, HookListPair{key, Str(v)})
 		}

@@ -54,6 +54,7 @@
 //              checks フェーズでは停止をブロック。各要素は文字列、{cmd, name, timeout} 形式、
 //              または {parallel: [...]} 形式。timeout はそのコマンドのタイムアウト秒数（省略時 300 秒）。
 //              超過したら強制終了して失敗扱い。rule / consistency_check レベルの timeout: はデフォルト値になる。
+//              どの timeout: もトップレベルの max_timeout で切り詰める。
 //              name はログファイル名に使う識別名（省略時は cmd から生成）。share: false を書くと、他のエージェントが
 //              同じキー（root・cwd・cmd・渡す環境変数。エージェント識別用の変数と CLAUDE_GATE_FILES は除く）を
 //              実行中でも待たずに自分で実行する（既定は共有: 進行中の実行があれば起動せず完了を待って同じ結果を
@@ -71,6 +72,11 @@
 //              を 1 つ取り、空いていなければ空くのを待つ。共有の結果を受け取るだけなら枠は要らない。parallel の中の
 //              コマンドや share: false のコマンドにも効く。重いコマンドをエージェントの数だけ同時に走らせて CPU を取り合い、
 //              全員が何倍も遅くなる（タイムアウトする）のを防ぐため。
+// max_timeout: トップレベル。コマンド 1 本の timeout: の上限（秒。既定 600、最大 3600。超える値は 3600、0 以下や数値でない値は
+//              既定値）。600 秒を超えて走らせるには timeout: も長くする。session_start の timeout: にも効く。例:
+//                max_timeout: 1800
+//                rules: [{match: "**/*.py", run: [{cmd: pytest, timeout: 1500}]}]
+//              settings hook（バイナリ）の経路では、hook 全体（枠待ちと全コマンドの合計）が 3600 秒で打ち切られる。
 // CLAUDE_GATE_FILES:
 //              run / consistency_checks の各コマンドには、そのとき対象になっているファイルのルート相対
 //              パスが環境変数 CLAUDE_GATE_FILES で渡る。値は shlex 引用済み・重複排除・昇順で、空白区切りの
@@ -129,8 +135,9 @@ import {
   saveSummary,
   withdrawRunning,
 } from './running-registry.ts'
-import { runShared, runWithSlot, sharedDir } from './shared-run.ts'
+import { holdsSlot, runShared, runWithSlot, sharedDir } from './shared-run.ts'
 import { shellQuote, shellSplit } from './shell.ts'
+import { DEFAULT_MAX_TIMEOUT, maxTimeoutOf } from './timeouts.ts'
 import { which } from './which.ts'
 
 // ---- 定数 ----
@@ -148,7 +155,6 @@ const FAIL_TAIL_LINES = 20 // 失敗コマンド1本あたりに載せる出力�
 const FAIL_TAIL_CHARS = 2000 // 失敗コマンド1本あたりに載せる出力の末尾の最大文字数（長い行が並ぶ出力向け）
 const FAIL_DETAIL_MAX = 12000 // 失敗詳細全体の最大文字数
 const UNMATCHED_SHOWN = 5 // どのルールにもマッチしなかったファイルを 1 行に列挙する最大数
-const MAX_TIMEOUT_MS = 600_000 // $.process.run の上限（10 分）
 /** プロジェクト全体（全エージェント・全 worktree）で同時に走らせる gate コマンドの数の既定値。gate.yaml の max_parallel で上書き可（false で無制限）。 */
 export const DEFAULT_MAX_PARALLEL = 2
 
@@ -167,6 +173,7 @@ export type GateCheck = Setting & { name: string; dir?: string; run?: RunItem[];
 export type GateConfig = Setting & {
   report_success?: boolean
   max_parallel?: number | false
+  max_timeout?: number
   rules?: GateRule[]
   consistency_checks?: GateCheck[]
   session_start?: unknown[]
@@ -451,6 +458,19 @@ export class Gate {
   private readonly runningOwner: string
   /** 同時実行枠の数（gate.yaml の max_parallel。loadAction が設定する。0 は無制限）。 */
   maxParallel = DEFAULT_MAX_PARALLEL
+
+  /** コマンド 1 本の実行時間の上限（秒。gate.yaml の max_timeout。loadAction が設定する）。 */
+  maxTimeout = DEFAULT_MAX_TIMEOUT
+
+  /** timeout（秒）を max_timeout で切り詰めたミリ秒。 */
+  timeoutMsOf(timeout: number): number {
+    return Math.min(Math.round(timeout * 1000), Math.round(this.maxTimeout * 1000))
+  }
+
+  /** この Gate が使う同時実行枠の数。外側（exec か gate のコマンド）が枠を持っている中で走るときは、自分の枠を待ち合わないよう 0。 */
+  get slotLimit(): number {
+    return this.io.env.FEEDBACK_GATE_IN_EXEC ? 0 : this.maxParallel
+  }
   /** この Gate が実行した（または共有で結果を受け取った）コマンドの (root, cwd, cmd) キー。同じ回で控えを二重に走らせないために使う。 */
   private readonly ranThisRun = new Set<string>()
   /** この Gate が実際に実行した（または共有で結果を受け取った）コマンドの表示名。成功報告に使う。 */
@@ -810,12 +830,12 @@ export class Gate {
     const writePid = pidFiles.map((f) => `{ echo $$ > ${shellQuote(f)}; } 2>/dev/null; `).join('')
     const r = await this.io.run(['sh', '-c', `${writePid}exec 2>&1; ${cmd}`], {
       cwd,
-      env: { ...this.baseEnv, ...extraEnv },
-      timeoutMs: Math.min(Math.round(timeout * 1000), MAX_TIMEOUT_MS),
+      env: { ...this.baseEnv, ...extraEnv, ...(holdsSlot(pidFiles) ? { FEEDBACK_GATE_IN_EXEC: '1' } : {}) },
+      timeoutMs: this.timeoutMsOf(timeout),
     })
     // エンジンの process.run はタイムアウトを「起動できなかった」と同じ拒否で返すので、経過時間で見分ける。
     const elapsed = (await this.io.now()) - started
-    const timedOut = r.timedOut || (r.error !== undefined && elapsed >= Math.min(timeout * 1000, MAX_TIMEOUT_MS) - 1000)
+    const timedOut = r.timedOut || (r.error !== undefined && elapsed >= Math.min(timeout, this.maxTimeout) * 1000 - 1000)
     let out = r.stdout + r.stderr
     if (r.error !== undefined && !timedOut) out += `${out && !out.endsWith('\n') ? '\n' : ''}${r.error}\n`
     await this.io.writeFile(logpath, header + out).catch(() => undefined)
@@ -836,8 +856,8 @@ export class Gate {
     scope: ExecScope,
     onWait: () => Promise<void>,
   ): Promise<Awaited<ReturnType<Gate['runCmd']>>> {
-    const timeoutMs = Math.min(Math.round(timeout * 1000), MAX_TIMEOUT_MS)
-    if (scope.share === false) return runWithSlot(this.io, this.maxParallel, timeoutMs, (pidFiles) => this.runCmd(cmd, cwd, timeout, name, extraEnv, pidFiles))
+    const timeoutMs = this.timeoutMsOf(timeout)
+    if (scope.share === false) return runWithSlot(this.io, this.slotLimit, timeoutMs, (pidFiles) => this.runCmd(cmd, cwd, timeout, name, extraEnv, pidFiles))
     const env = { ...this.baseEnv, ...extraEnv }
     const key = shareKey(scope.root, cwd, cmd, env)
     const r = await runShared(
@@ -853,7 +873,7 @@ export class Gate {
       {
         onWait,
         serial: serialKey(name, cmd),
-        maxParallel: this.maxParallel,
+        maxParallel: this.slotLimit,
       },
     )
     if (!r.shared) return r.outcome
@@ -875,9 +895,10 @@ export class Gate {
     name: string | null | undefined,
     cmd: string,
     started: number,
+    timeoutMs: number,
   ): Promise<{ waiting: () => Promise<void>; done: (ok: boolean) => Promise<void> }> {
     if (!this.io.redraw) return { waiting: async () => undefined, done: async () => undefined }
-    const entry: RunningEntry = { name: name || undefined, cmd, started }
+    const entry: RunningEntry = { name: name || undefined, cmd, started, ...(timeoutMs > DEFAULT_MAX_TIMEOUT * 1000 ? { timeoutMs } : {}) }
     this.running.push(entry)
     if (!this.stopTicking) this.stopTicking = this.io.every?.(1000, () => this.io.redraw?.())
     this.io.result?.(undefined)
@@ -935,7 +956,7 @@ export class Gate {
     const title = name ? `${name}: ${cmd}` : cmd
     const chunk: Chunk = { lines: [`=== [gate] (${label})${mark} $ ${title} ===`] }
     const started = await this.io.now()
-    const progress = await this.showRunning(name, cmd, started)
+    const progress = await this.showRunning(name, cmd, started, this.timeoutMsOf(timeout))
     let ran: Awaited<ReturnType<Gate['runCmd']>>
     let passed = false
     try {
@@ -1134,7 +1155,10 @@ export class Gate {
     const text = await this.io.readFile(path)
     if (text === undefined) throw new Error(this.t('gate.cannotReadYaml', { path }))
     const cfg = parseYaml(text) as GateConfig | null
-    if (path === this.action) this.maxParallel = maxParallelOf(cfg)
+    if (path === this.action) {
+      this.maxParallel = maxParallelOf(cfg)
+      this.maxTimeout = maxTimeoutOf(cfg)
+    }
     return cfg
   }
 

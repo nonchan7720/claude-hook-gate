@@ -25,6 +25,8 @@ type EnvVars struct {
 	// FeedbackGateHookSource は FEEDBACK_GATE_HOOK_SOURCE: Codex の hook がどの層から呼ばれたか（plugins/codex/scripts/hook.sh が
 	// 設定する）。"plugin" はプラグイン同梱の hooks.json（Codex が PLUGIN_ROOT を渡す）、それ以外は ~/.codex/hooks.json などへの写し。
 	FeedbackGateHookSource string
+	// FeedbackGateInExec は FEEDBACK_GATE_IN_EXEC: 外側（`feedback-gate exec` か gate のコマンド）が同時実行枠を持っている印。
+	FeedbackGateInExec string
 }
 
 // Kind はファイルの種類。
@@ -55,8 +57,10 @@ type Stat struct {
 type RunOptions struct {
 	Cwd string
 	// Env はホストの環境変数の上に重ねる値。
-	Env   map[string]string
-	Stdin string
+	Env map[string]string
+	// UnsetEnv はホストの環境変数から外す名前。
+	UnsetEnv []string
+	Stdin    string
 	// TimeoutMs が 0 のときは打ち切らない。
 	TimeoutMs int64
 	// DieWithParent は、hook のプロセスが SIGKILL などで突然死んだときに、子のプロセスグループも道連れにしたいときに立てる

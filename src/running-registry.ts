@@ -8,6 +8,7 @@ import { type Lang, tr } from './i18n.ts'
 import type { Io } from './io.ts'
 import { join } from './path.ts'
 import { isDict } from './pyutil.ts'
+import { DEFAULT_MAX_TIMEOUT, MAX_TIMEOUT_LIMIT } from './timeouts.ts'
 
 export type RunningEntry = {
   name?: string
@@ -15,14 +16,18 @@ export type RunningEntry = {
   cmd: string
   started: number
   result?: 'ok' | 'fail'
+  /** このコマンドの実行時間の上限。max_timeout の既定（600 秒）を超えるときだけ入る。残骸の判定に使う。 */
+  timeoutMs?: number
   /** 完了時刻。完了項目の所要時間をここで固定する。 */
   ended?: number
   /** 同じ実行を別のエージェントが走らせていて、その完了を待っている。 */
   waiting?: boolean
 }
 
-const MAX_RUN_MS = 600_000 // コマンド 1 本の最大実行時間（gate.ts の MAX_TIMEOUT_MS と同じ）
-const STALE_MS = MAX_RUN_MS + 60_000 // これより古い開始時刻だけの一覧は、落ちたプロセスの残骸とみなす
+const STALE_GRACE_MS = 60_000 // 実行時間の上限を超えてから、この時間が経った一覧は落ちたプロセスの残骸とみなす
+
+/** この項目が残り得る長さ（開始から）。待っている側は相手の実行の上限を知らないので、max_timeout の最大を前提にする。 */
+const lifeMsOf = (e: RunningEntry): number => (e.waiting ? MAX_TIMEOUT_LIMIT * 1000 : Math.max(DEFAULT_MAX_TIMEOUT * 1000, Number(e.timeoutMs) || 0))
 
 /** 状態ファイルとログの置き場所（gate.yaml は動かさない）。 */
 export const gateStatusDir = (io: Io): string => join(io.projectConfigDir, '.gate-status')
@@ -47,7 +52,7 @@ export function mergeRunning(texts: readonly string[], now: number): RunningEntr
       continue
     }
     const entries = (Array.isArray(parsed) ? parsed : []).filter(isDict) as unknown as RunningEntry[]
-    if (entries.length === 0 || Math.max(...entries.map((e) => e.started)) < now - STALE_MS) continue
+    if (entries.length === 0 || Math.max(...entries.map((e) => e.started + lifeMsOf(e))) < now - STALE_GRACE_MS) continue
     groups.push(entries)
   }
   groups.sort((a, b) => (a[0] as RunningEntry).started - (b[0] as RunningEntry).started)
