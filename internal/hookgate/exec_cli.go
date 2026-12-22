@@ -113,6 +113,8 @@ func execMaxParallel(io Io) int {
 
 // ExecCli は exec サブコマンド。戻り値は終了コード（コマンドのもの。引数の誤りは 2、起動できなければ 126 / 127）。
 func ExecCli(args []string, environ map[string]string, cwd string, stdin io.Reader, stdout, stderr io.Writer) int {
+	// 無視されているシグナル（nohup の SIGHUP など）は受け取らない（子でも無視されたままになる）。io.Run を呼ぶ前に控える。
+	wanted := notifiableSignals([]os.Signal{os.Interrupt, syscall.SIGTERM, syscall.SIGHUP})
 	parsed, err := parseExecArgs(args)
 	if err != nil {
 		fmt.Fprintf(stderr, "feedback-gate exec: %v\n%s\n", err, execUsage)
@@ -133,19 +135,19 @@ func ExecCli(args []string, environ map[string]string, cwd string, stdin io.Read
 	onWait := func() {
 		fmt.Fprintln(stderr, Tr(hookIo.Lang())("exec.waiting", map[string]any{"name": parsed.name}))
 	}
-	RunWithSlotHooks(hookIo, maxParallel, parsed.timeoutMs, onWait, func(pidFiles []string) SharedOutcome {
-		// 無視されているシグナル（nohup の SIGHUP など）は、子でも無視されたままにする。
-		for _, sig := range []os.Signal{os.Interrupt, syscall.SIGTERM, syscall.SIGHUP} {
-			if !signal.Ignored(sig) {
-				signal.Notify(signals, sig)
-			}
+	runWithLease(hookIo, maxParallel, parsed.timeoutMs, onWait, func(lease slotLease) SharedOutcome {
+		if len(wanted) > 0 { // 空で Notify すると全シグナルになる
+			signal.Notify(signals, wanted...)
 		}
-		cmd := exec.CommandContext(context.Background(), parsed.argv[0], parsed.argv[1:]...)
-		cmd.Dir = cwd
-		cmd.Env = execChildEnv(environ)
-		// 新しいプロセスグループは作らない（端末の Ctrl-C が子にも届くように）。
-		cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, stdout, stderr
-		code = runForwarding(cmd, hookIo, pidFiles, signals, stderr)
+		newCmd := func(name string, args ...string) *exec.Cmd {
+			cmd := exec.CommandContext(context.Background(), name, args...)
+			cmd.Dir = cwd
+			cmd.Env = execChildEnv(environ)
+			// 新しいプロセスグループは作らない（端末の Ctrl-C が子にも届くように）。
+			cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, stdout, stderr
+			return cmd
+		}
+		code = runForwarding(newCmd, parsed.argv, hookIo, lease, signals, stderr)
 		return SharedOutcome{Ok: code == 0}
 	})
 	return code
@@ -161,23 +163,50 @@ func execChildEnv(environ map[string]string) []string {
 	return append(env, envInExec+"=1")
 }
 
-// runForwarding は cmd を起動して PID を pidFiles に書き、終了まで signals を子へ転送する。戻り値は終了コード。
-func runForwarding(cmd *exec.Cmd, hookIo Io, pidFiles []string, signals <-chan os.Signal, stderr io.Writer) int {
-	if err := cmd.Start(); err != nil {
+// startCommand は argv を起動する。シェルと同じく、PATH の相対の項目で見つかったコマンドも、shebang の無い
+// スクリプト（sh で実行する）も起動する。
+func startCommand(newCmd func(name string, args ...string) *exec.Cmd, argv []string) (*exec.Cmd, error) {
+	cmd := newCmd(argv[0], argv[1:]...)
+	if errors.Is(cmd.Err, exec.ErrDot) {
+		cmd.Err = nil
+	}
+	err := cmd.Start()
+	if errors.Is(err, syscall.ENOEXEC) {
+		script := cmd.Path
+		if strings.HasPrefix(script, "-") {
+			script = "./" + script // sh のオプションと読まれないように
+		}
+		cmd = newCmd("sh", append([]string{script}, argv[1:]...)...)
+		err = cmd.Start()
+	}
+	return cmd, err
+}
+
+// runForwarding は argv を起動して PID を枠に書き、終了まで signals を子へ転送する。戻り値は終了コード。
+func runForwarding(newCmd func(name string, args ...string) *exec.Cmd, argv []string, hookIo Io, lease slotLease, signals <-chan os.Signal, stderr io.Writer) int {
+	cmd, err := startCommand(newCmd, argv)
+	if err != nil {
 		fmt.Fprintf(stderr, "feedback-gate exec: %v\n", err)
 		if errors.Is(err, exec.ErrNotFound) {
 			return 127
 		}
 		return 126
 	}
-	for _, f := range pidFiles {
-		_ = hookIo.WriteFile(f, strconv.Itoa(cmd.Process.Pid))
+	// 起動が遅れて枠を奪われていたら、相手の pid を上書きしない。
+	if lease.owns(hookIo) {
+		for _, f := range lease.pidFiles() {
+			_ = hookIo.WriteFile(f, strconv.Itoa(cmd.Process.Pid))
+		}
 	}
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
 	for {
 		select {
 		case sig := <-signals:
+			// 端末の Ctrl-C は子にも直接届いているので、重ねて送らない（2 回目で強制終了するコマンドがある）。
+			if sig == os.Interrupt && inForeground() {
+				continue
+			}
 			_ = cmd.Process.Signal(sig)
 		case err := <-done:
 			return exitCodeOf(cmd, err, stderr)

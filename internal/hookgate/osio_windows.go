@@ -4,6 +4,7 @@ package hookgate
 
 import (
 	"io/fs"
+	"os"
 	"os/exec"
 	"syscall"
 )
@@ -22,6 +23,11 @@ func canExecute(_ string, fi fs.FileInfo) bool { return fi.Mode().IsRegular() }
 func removeEmptyDir(path string) {
 	_ = syscall.Rmdir(path)
 }
+
+// Windows には nohup に当たる無視の引き継ぎも、フォアグラウンドのプロセスグループも無い。
+func notifiableSignals(sigs []os.Signal) []os.Signal { return sigs }
+
+func inForeground() bool { return false }
 
 // Windows にはプロセスグループもシグナルの転送も無いので、何もしない。
 func trackGroup(int) {}

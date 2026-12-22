@@ -1314,6 +1314,15 @@ func (g *Gate) LoadAction(path string) Dict {
 	return d
 }
 
+// slotLimit はこの Gate が使う同時実行枠の数。外側（exec か gate のコマンド）が枠を持っている中で走るときは、
+// 自分の枠を待ち合わないよう 0（枠を使わない）。
+func (g *Gate) slotLimit() int {
+	if g.Io.Env().FeedbackGateInExec != "" {
+		return 0
+	}
+	return g.maxParallel
+}
+
 // MaxParallelOf は gate.yaml の max_parallel（同時実行枠の数）。省略時は DEFAULT_MAX_PARALLEL、false か 0 以下は無制限（0）。
 // 数値でない値は既定値として扱う。
 func MaxParallelOf(cfg Dict) int {

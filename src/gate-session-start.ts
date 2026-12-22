@@ -7,7 +7,7 @@ import { findGateYaml } from './config-dir.ts'
 import { Gate, slug } from './gate.ts'
 import { type Io, ok, type ScriptResult } from './io.ts'
 import { type Dict, isDict, jqStr, truthy } from './pyutil.ts'
-import { runWithSlot } from './shared-run.ts'
+import { holdsSlot, runWithSlot } from './shared-run.ts'
 import { shellQuote } from './shell.ts'
 
 export const SESSION_START_TIMEOUT = 10 // 秒。session_start の既定のタイムアウト（起動を遅らせないため短い）
@@ -65,9 +65,13 @@ async function runForeground(gate: Gate, item: Item, env: Record<string, string>
   const timeoutMs = Math.min(Math.round(item.timeout * 1000), MAX_TIMEOUT_MS)
   const started = await io.now()
   let code = 1
-  const r = await runWithSlot(io, gate.maxParallel, timeoutMs, async (pidFiles) => {
+  const r = await runWithSlot(io, gate.slotLimit, timeoutMs, async (pidFiles) => {
     const writePid = pidFiles.map((f) => `{ echo $$ > ${shellQuote(f)}; } 2>/dev/null; `).join('')
-    const run = await io.run(['sh', '-c', `${writePid}${item.cmd}`], { cwd: gate.projectDir, env, timeoutMs })
+    const run = await io.run(['sh', '-c', `${writePid}${item.cmd}`], {
+      cwd: gate.projectDir,
+      env: holdsSlot(pidFiles) ? { ...env, FEEDBACK_GATE_IN_EXEC: '1' } : env,
+      timeoutMs,
+    })
     const elapsed = (await io.now()) - started
     const timedOut = run.timedOut || (run.error !== undefined && elapsed >= timeoutMs - 1000)
     const out = run.stdout + (run.error !== undefined && !timedOut ? `${run.error}\n` : '')

@@ -9,6 +9,7 @@ import (
 	"os/signal"
 	"sync"
 	"syscall"
+	"unsafe"
 )
 
 // setProcessGroup は子を独立したプロセスグループにする（タイムアウトで子孫ごと止めるため）。
@@ -40,6 +41,31 @@ func removeEmptyDir(path string) {
 // （Claude Code 側の timeout や中断）。
 var forwardedSignals = []os.Signal{syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP}
 
+// notifiableSignals は sigs のうち無視されていないもの。nohup の SIGHUP などを signal.Notify すると無視が解け、その後は
+// signal.Ignored も false を返すので、Notify する前にこれで除く（除いたものは一度も Notify しないので、何度呼んでも同じ）。
+func notifiableSignals(sigs []os.Signal) []os.Signal {
+	var out []os.Signal
+	for _, s := range sigs {
+		if !signal.Ignored(s) {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// inForeground は自分のプロセスグループが制御端末のフォアグラウンドか。そうなら端末の Ctrl-C は同じグループの子にも
+// 直接届く。制御端末が無い・調べられないときは false。
+func inForeground() bool {
+	tty, err := os.Open("/dev/tty")
+	if err != nil {
+		return false
+	}
+	defer tty.Close()
+	var pgrp int32
+	_, _, errno := syscall.Syscall(syscall.SYS_IOCTL, tty.Fd(), uintptr(syscall.TIOCGPGRP), uintptr(unsafe.Pointer(&pgrp))) //nolint:gosec // ioctl の出力先を渡す
+	return errno == 0 && int(pgrp) == syscall.Getpgrp()
+}
+
 // 子はそれぞれ独立したプロセスグループで走る（タイムアウトで子孫ごと止めるため）ので、hook のプロセス自体が
 // SIGTERM などで止められると、そのままでは子孫が残る。実行中のグループ（リーダーの PID）を控え、最初の子が
 // 始まるときに signal.Notify し、最後の子が終わったら止める。
@@ -59,7 +85,7 @@ func trackGroup(pid int) {
 	defer groupsMu.Unlock()
 	if len(activeGroups) == 0 && notifier == nil {
 		f := &signalForwarder{ch: make(chan os.Signal, 1), done: make(chan struct{})}
-		signal.Notify(f.ch, forwardedSignals...)
+		signal.Notify(f.ch, notifiableSignals(forwardedSignals)...) // SIGTERM は Go では常に無視されないので、空にはならない
 		notifier = f
 		go f.watch()
 	}
@@ -105,7 +131,7 @@ func forwardSignal(f *signalForwarder, sig os.Signal) {
 		stopNotifier()
 	}
 	groupsMu.Unlock()
-	signal.Reset(forwardedSignals...)
+	signal.Reset(sig) // 受けたシグナルだけを既定に戻す（無視されているシグナルの設定には触れない）
 	if s, ok := sig.(syscall.Signal); ok {
 		_ = syscall.Kill(os.Getpid(), s)
 	}

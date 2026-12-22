@@ -7,6 +7,7 @@ package hookgate
 
 import (
 	"fmt"
+	"maps"
 	"math"
 	"strings"
 	"sync"
@@ -115,12 +116,17 @@ func (g *Gate) sessionStartForeground(item sessionStartItem, env GateEnv) sessio
 	timeoutMs := max(gateTimeoutMs(item.timeout), 1)
 	started := g.Io.Now()
 	code := 1
-	r := RunWithSlot(g.Io, g.maxParallel, timeoutMs, func(pidFiles []string) SharedOutcome {
+	r := RunWithSlot(g.Io, g.slotLimit(), timeoutMs, func(pidFiles []string) SharedOutcome {
 		var writePid strings.Builder
 		for _, f := range pidFiles {
 			writePid.WriteString("{ echo $$ > " + ShellQuote(f) + "; } 2>/dev/null; ")
 		}
-		run := g.Io.Run([]string{"sh", "-c", deathWatch() + writePid.String() + item.cmd}, RunOptions{Cwd: g.ProjectDir, Env: env, TimeoutMs: timeoutMs, DieWithParent: true})
+		runEnv := env
+		if HoldsSlot(pidFiles) {
+			runEnv = maps.Clone(env)
+			runEnv[envInExec] = "1"
+		}
+		run := g.Io.Run([]string{"sh", "-c", deathWatch() + writePid.String() + item.cmd}, RunOptions{Cwd: g.ProjectDir, Env: runEnv, TimeoutMs: timeoutMs, DieWithParent: true})
 		elapsed := g.Io.Now() - started
 		timedOut := run.TimedOut || (run.Error != "" && float64(elapsed) >= float64(timeoutMs)-1000)
 		out := run.Stdout

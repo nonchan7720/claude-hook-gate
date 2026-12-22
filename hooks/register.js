@@ -1531,6 +1531,7 @@ async function readEnv($) {
     FEEDBACK_GATE_LANG,
     FEEDBACK_GATE_ASK_AGENT_TYPES,
     FEEDBACK_GATE_ALLOW_RECIPIENTS,
+    FEEDBACK_GATE_IN_EXEC,
     LC_ALL,
     LC_MESSAGES,
     LANG
@@ -1544,6 +1545,7 @@ async function readEnv($) {
     $.env.get("FEEDBACK_GATE_LANG"),
     $.env.get("FEEDBACK_GATE_ASK_AGENT_TYPES"),
     $.env.get("FEEDBACK_GATE_ALLOW_RECIPIENTS"),
+    $.env.get("FEEDBACK_GATE_IN_EXEC"),
     $.env.get("LC_ALL"),
     $.env.get("LC_MESSAGES"),
     $.env.get("LANG")
@@ -1558,6 +1560,7 @@ async function readEnv($) {
     FEEDBACK_GATE_LANG,
     FEEDBACK_GATE_ASK_AGENT_TYPES,
     FEEDBACK_GATE_ALLOW_RECIPIENTS,
+    FEEDBACK_GATE_IN_EXEC,
     LC_ALL,
     LC_MESSAGES,
     LANG
@@ -2169,6 +2172,14 @@ var remainingMsOf = async (io, lock, info) => {
   return info && now - started > GRACE_MS ? 0 : left;
 };
 var slotPath = (dir, i) => join(dir, `slot.${i}`);
+var holdsSlot = (pidFiles) => pidFiles.some((f) => basename(dirname(f)).startsWith("slot."));
+async function canMakeDir(io, dir) {
+  const probe = join(dir, `probe.${Math.random().toString(36).slice(2)}`);
+  if (!await mkdirAtomicIn(io, dir, probe))
+    return false;
+  await io.removeTree(probe);
+  return true;
+}
 async function takeSlot(io, dir, maxParallel, timeoutMs) {
   if (maxParallel <= 0)
     return { ok: true };
@@ -2190,7 +2201,7 @@ async function takeSlot(io, dir, maxParallel, timeoutMs) {
         return { slot, ok: true };
     }
   }
-  return { ok: false };
+  return { ok: !await canMakeDir(io, dir) };
 }
 var releaseSlot = async (io, slot) => {
   if (slot)
@@ -2643,6 +2654,9 @@ class Gate {
   stopTicking;
   runningOwner;
   maxParallel = DEFAULT_MAX_PARALLEL;
+  get slotLimit() {
+    return this.io.env.FEEDBACK_GATE_IN_EXEC ? 0 : this.maxParallel;
+  }
   ranThisRun = new Set;
   executedLabels = [];
   constructor(io, opts = {}) {
@@ -2944,7 +2958,7 @@ class Gate {
     const writePid = pidFiles.map((f) => `{ echo $$ > ${shellQuote(f)}; } 2>/dev/null; `).join("");
     const r = await this.io.run(["sh", "-c", `${writePid}exec 2>&1; ${cmd}`], {
       cwd,
-      env: { ...this.baseEnv, ...extraEnv },
+      env: { ...this.baseEnv, ...extraEnv, ...holdsSlot(pidFiles) ? { FEEDBACK_GATE_IN_EXEC: "1" } : {} },
       timeoutMs: Math.min(Math.round(timeout * 1000), MAX_TIMEOUT_MS)
     });
     const elapsed = await this.io.now() - started;
@@ -2963,7 +2977,7 @@ class Gate {
   async runCmdShared(cmd, cwd, timeout, name, extraEnv, scope, onWait) {
     const timeoutMs = Math.min(Math.round(timeout * 1000), MAX_TIMEOUT_MS);
     if (scope.share === false)
-      return runWithSlot(this.io, this.maxParallel, timeoutMs, (pidFiles) => this.runCmd(cmd, cwd, timeout, name, extraEnv, pidFiles));
+      return runWithSlot(this.io, this.slotLimit, timeoutMs, (pidFiles) => this.runCmd(cmd, cwd, timeout, name, extraEnv, pidFiles));
     const env = { ...this.baseEnv, ...extraEnv };
     const key = shareKey(scope.root, cwd, cmd, env);
     const r = await runShared(this.io, key, shareFiles(env, scope.files !== false), timeoutMs, (pidFiles, files) => {
@@ -2972,7 +2986,7 @@ class Gate {
     }, {
       onWait,
       serial: serialKey(name, cmd),
-      maxParallel: this.maxParallel
+      maxParallel: this.slotLimit
     });
     if (!r.shared)
       return r.outcome;
@@ -4941,9 +4955,13 @@ async function runForeground(gate, item, env) {
   const timeoutMs = Math.min(Math.round(item.timeout * 1000), MAX_TIMEOUT_MS2);
   const started = await io.now();
   let code = 1;
-  const r = await runWithSlot(io, gate.maxParallel, timeoutMs, async (pidFiles) => {
+  const r = await runWithSlot(io, gate.slotLimit, timeoutMs, async (pidFiles) => {
     const writePid = pidFiles.map((f) => `{ echo $$ > ${shellQuote(f)}; } 2>/dev/null; `).join("");
-    const run = await io.run(["sh", "-c", `${writePid}${item.cmd}`], { cwd: gate.projectDir, env, timeoutMs });
+    const run = await io.run(["sh", "-c", `${writePid}${item.cmd}`], {
+      cwd: gate.projectDir,
+      env: holdsSlot(pidFiles) ? { ...env, FEEDBACK_GATE_IN_EXEC: "1" } : env,
+      timeoutMs
+    });
     const elapsed = await io.now() - started;
     const timedOut = run.timedOut || run.error !== undefined && elapsed >= timeoutMs - 1000;
     const out = run.stdout + (run.error !== undefined && !timedOut ? `${run.error}

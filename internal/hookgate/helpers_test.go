@@ -31,6 +31,8 @@ var MissingDogwoodBin = filepath.Join(RepoRoot, "tests", "no-such-dogwood")
 var TestHome string
 
 func TestMain(m *testing.M) {
+	// このリポジトリの gate や exec がテストを走らせると立っているので、子プロセスに引き継がせない。
+	_ = os.Unsetenv(envInExec)
 	dir, err := os.MkdirTemp("", "gate-home-")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -99,6 +101,7 @@ func MakeIo(opts IoOpts) Io {
 		{&env.LCAll, &o.LCAll}, {&env.LCMessages, &o.LCMessages}, {&env.LangEnv, &o.LangEnv},
 		{&env.FeedbackGateAskAgentTypes, &o.FeedbackGateAskAgentTypes}, {&env.FeedbackGateAllowRecipients, &o.FeedbackGateAllowRecipients},
 		{&env.FeedbackGateHookSource, &o.FeedbackGateHookSource},
+		{&env.FeedbackGateInExec, &o.FeedbackGateInExec},
 	} {
 		if *f.src != "" {
 			*f.dst = *f.src

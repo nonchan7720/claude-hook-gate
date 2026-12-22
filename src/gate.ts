@@ -129,7 +129,7 @@ import {
   saveSummary,
   withdrawRunning,
 } from './running-registry.ts'
-import { runShared, runWithSlot, sharedDir } from './shared-run.ts'
+import { holdsSlot, runShared, runWithSlot, sharedDir } from './shared-run.ts'
 import { shellQuote, shellSplit } from './shell.ts'
 import { which } from './which.ts'
 
@@ -451,6 +451,11 @@ export class Gate {
   private readonly runningOwner: string
   /** 同時実行枠の数（gate.yaml の max_parallel。loadAction が設定する。0 は無制限）。 */
   maxParallel = DEFAULT_MAX_PARALLEL
+
+  /** この Gate が使う同時実行枠の数。外側（exec か gate のコマンド）が枠を持っている中で走るときは、自分の枠を待ち合わないよう 0。 */
+  get slotLimit(): number {
+    return this.io.env.FEEDBACK_GATE_IN_EXEC ? 0 : this.maxParallel
+  }
   /** この Gate が実行した（または共有で結果を受け取った）コマンドの (root, cwd, cmd) キー。同じ回で控えを二重に走らせないために使う。 */
   private readonly ranThisRun = new Set<string>()
   /** この Gate が実際に実行した（または共有で結果を受け取った）コマンドの表示名。成功報告に使う。 */
@@ -810,7 +815,7 @@ export class Gate {
     const writePid = pidFiles.map((f) => `{ echo $$ > ${shellQuote(f)}; } 2>/dev/null; `).join('')
     const r = await this.io.run(['sh', '-c', `${writePid}exec 2>&1; ${cmd}`], {
       cwd,
-      env: { ...this.baseEnv, ...extraEnv },
+      env: { ...this.baseEnv, ...extraEnv, ...(holdsSlot(pidFiles) ? { FEEDBACK_GATE_IN_EXEC: '1' } : {}) },
       timeoutMs: Math.min(Math.round(timeout * 1000), MAX_TIMEOUT_MS),
     })
     // エンジンの process.run はタイムアウトを「起動できなかった」と同じ拒否で返すので、経過時間で見分ける。
@@ -837,7 +842,7 @@ export class Gate {
     onWait: () => Promise<void>,
   ): Promise<Awaited<ReturnType<Gate['runCmd']>>> {
     const timeoutMs = Math.min(Math.round(timeout * 1000), MAX_TIMEOUT_MS)
-    if (scope.share === false) return runWithSlot(this.io, this.maxParallel, timeoutMs, (pidFiles) => this.runCmd(cmd, cwd, timeout, name, extraEnv, pidFiles))
+    if (scope.share === false) return runWithSlot(this.io, this.slotLimit, timeoutMs, (pidFiles) => this.runCmd(cmd, cwd, timeout, name, extraEnv, pidFiles))
     const env = { ...this.baseEnv, ...extraEnv }
     const key = shareKey(scope.root, cwd, cmd, env)
     const r = await runShared(
@@ -853,7 +858,7 @@ export class Gate {
       {
         onWait,
         serial: serialKey(name, cmd),
-        maxParallel: this.maxParallel,
+        maxParallel: this.slotLimit,
       },
     )
     if (!r.shared) return r.outcome

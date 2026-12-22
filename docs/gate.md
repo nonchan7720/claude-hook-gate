@@ -134,6 +134,8 @@ When the main agent and subagents want to run the same command at the same time,
 | Several agents wait for the same `name` | Their files are combined into one run, and all of them get that result |
 
 - At most `max_parallel` (default 2) gate commands run at once in the whole project, including other worktrees of the same repository.
+- Claude Code, Codex and [`exec`](#counting-other-commands-in-max_parallel-feedback-gate-exec) take the same slots, kept in `~/.claude/.gate-status/shared/<project_id>/` (`~/.agents/...` when only `~/.agents` exists).
+- When `.claude/gate.yaml` and `.agents/gate.yaml` set different `max_parallel` values, each side uses its own: Claude Code and `exec` read `.claude/` first, Codex `.agents/` first. A side only looks at as many slots as its own number, so the total can reach the larger one.
 - In a combined run, a failure in another agent's file is a failure for everyone who took the result.
 - Finished results are never reused; only overlapping runs are merged.
 
@@ -177,11 +179,14 @@ pre-push:
 
 - It waits for a free slot, then starts the command. While it waits, it prints one line to stderr: `[gate] waiting: <name>`.
 - stdin, stdout and stderr are passed through, and the exit code is the command's (128 + signal number when a signal ended it).
-- When a slot cannot be used (no `gate.yaml` or an unreadable one, `max_parallel: false`, a shared directory that cannot be written), the command runs at once.
+- When a slot cannot be used (no `gate.yaml` or an unreadable one, `max_parallel: false`, a shared directory that cannot be written), the command runs at once. A command that Codex runs inside its sandbox cannot write to `~/.claude`, so an `exec` there is not counted. Codex's hooks run outside the sandbox, so its gate is.
+- On Windows the limit is not expected to hold for `exec` (the slot checks are written for Linux and macOS; not tried on Windows).
 - `gate.yaml` is looked up in `CLAUDE_PROJECT_DIR`, or else in the current directory. It is not searched for in parent directories, so run `exec` at the root of the worktree (git hooks start there).
 - Nested `exec`: the inner one takes no slot (the outer one passes `FEEDBACK_GATE_IN_EXEC=1`).
-- A gate command already holds a slot but does not set that variable. If a command in `gate.yaml` ends up calling `exec` (for example through `lefthook run pre-push`), set `FEEDBACK_GATE_IN_EXEC=1` in that command, or the inner `exec` may wait for the slot its own gate holds.
-- On SIGINT, SIGTERM or SIGHUP the signal is forwarded to the command, and the slot is returned after it exits. A slot left behind by SIGKILL is taken over once the command is gone.
+- Nesting with the gate works the same way. A gate command that holds a slot gets `FEEDBACK_GATE_IN_EXEC=1`, so an `exec` inside it (for example through `lefthook run pre-push`) takes no slot. A gate that runs inside `exec` takes none either.
+- On SIGINT, SIGTERM or SIGHUP the signal is forwarded to the command, and the slot is returned after it exits. SIGINT is not forwarded while `exec` is in the foreground of its terminal: Ctrl-C already reaches the command, and a second signal would make some tools quit without cleaning up. An ignored signal (SIGHUP under `nohup`) stays ignored. A slot left behind by SIGKILL is taken over once the command is gone.
+- When the lease has passed and another run has taken the slot, `exec` leaves that slot alone when it finishes.
+- A command found through a relative `PATH` entry runs, and so does a script without a shebang (with `sh`), as they would from a shell.
 
 ### Where the binary is
 

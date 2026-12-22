@@ -170,6 +170,17 @@ const remainingMsOf = async (io: Io, lock: string, info: Info | undefined): Prom
 
 const slotPath = (dir: string, i: number): string => join(dir, `slot.${i}`)
 
+/** 実行側に渡した pidFiles に同時実行枠の分（slot.<i>/pid）が含まれるか。含まれれば、そのコマンドは枠を持って走る。 */
+export const holdsSlot = (pidFiles: readonly string[]): boolean => pidFiles.some((f) => basename(dirname(f)).startsWith('slot.'))
+
+/** 共有ディレクトリにディレクトリを作れるか。 */
+async function canMakeDir(io: Io, dir: string): Promise<boolean> {
+  const probe = join(dir, `probe.${Math.random().toString(36).slice(2)}`)
+  if (!(await mkdirAtomicIn(io, dir, probe))) return false
+  await io.removeTree(probe)
+  return true
+}
+
 /** 空いている枠を 1 つ取る。死んだ枠は片付けて取り直す。取れなければ undefined。枠数が 0 以下（無制限）なら { slot: undefined, ok: true }。 */
 async function takeSlot(io: Io, dir: string, maxParallel: number, timeoutMs: number): Promise<{ slot?: string; ok: boolean }> {
   if (maxParallel <= 0) return { ok: true }
@@ -187,7 +198,8 @@ async function takeSlot(io: Io, dir: string, maxParallel: number, timeoutMs: num
       if (await claimSlot(slot)) return { slot, ok: true }
     }
   }
-  return { ok: false }
+  // 書けない場所（サンドボックスの中など）では、他の実行の枠が空いても取れず、死んだ枠も片付けられないので待たない。
+  return { ok: !(await canMakeDir(io, dir)) }
 }
 
 const releaseSlot = async (io: Io, slot: string | undefined): Promise<void> => {

@@ -46,6 +46,9 @@ func (g *Gate) RunCmd(cmd, cwd string, timeout float64, name string, extraEnv Ga
 	for k, v := range extraEnv {
 		env[k] = v
 	}
+	if HoldsSlot(pidFiles) {
+		env[envInExec] = "1"
+	}
 	timeoutMs := max(gateTimeoutMs(timeout), 1)
 	r := g.Io.Run([]string{"sh", "-c", deathWatch() + writePid.String() + "exec 2>&1; " + cmd}, RunOptions{Cwd: cwd, Env: env, TimeoutMs: timeoutMs, DieWithParent: true})
 	// エンジンの process.run はタイムアウトを「起動できなかった」と同じ拒否で返すので、経過時間で見分ける。
@@ -67,7 +70,7 @@ func (g *Gate) RunCmd(cmd, cwd string, timeout float64, name string, extraEnv Ga
 // 共有せず従来どおり自分で実行する。onWait は待機側になったときに呼ばれる。
 func (g *Gate) runCmdShared(cmd, cwd string, timeout float64, name string, extraEnv GateEnv, scope ExecScope, onWait func()) SharedOutcome {
 	if !scope.shareOn() {
-		return RunWithSlot(g.Io, g.maxParallel, gateTimeoutMs(timeout), func(pidFiles []string) SharedOutcome {
+		return RunWithSlot(g.Io, g.slotLimit(), gateTimeoutMs(timeout), func(pidFiles []string) SharedOutcome {
 			return g.RunCmd(cmd, cwd, timeout, name, extraEnv, pidFiles)
 		})
 	}
@@ -92,7 +95,7 @@ func (g *Gate) runCmdShared(cmd, cwd string, timeout float64, name string, extra
 			}
 			return g.RunCmd(cmd, cwd, timeout, name, runEnv, pidFiles)
 		},
-		SharedHooks{OnWait: onWait, Serial: SerialKey(name, cmd), MaxParallel: g.maxParallel},
+		SharedHooks{OnWait: onWait, Serial: SerialKey(name, cmd), MaxParallel: g.slotLimit()},
 	)
 	if !r.Shared {
 		return r.Outcome

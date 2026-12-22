@@ -16,6 +16,8 @@ export type EnvVars = {
   FEEDBACK_GATE_ASK_AGENT_TYPES?: string
   /** agentLaunchGuard が確認なしで送ってよい SendMessage の宛先（`,` か `;` 区切り。未設定・空なら既定）。 */
   FEEDBACK_GATE_ALLOW_RECIPIENTS?: string
+  /** 外側（`feedback-gate exec` か gate のコマンド）が同時実行枠を持っている印。gate は枠を使わない。 */
+  FEEDBACK_GATE_IN_EXEC?: string
   LC_ALL?: string
   LC_MESSAGES?: string
   LANG?: string
