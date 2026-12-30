@@ -201,3 +201,7 @@ Every `gate.yaml` key is in [`scripts/gate.schema.json`](scripts/gate.schema.jso
 ## License
 
 [MIT](LICENSE)
+
+## Support
+
+If this project is useful to you, you can support its development via [GitHub Sponsors](https://github.com/sponsors/nonchan7720).
